@@ -40,6 +40,33 @@ LEAD_FIELDS = [
 ]
 
 
+
+# Cell-highlight colors for rule-triggering fields (shared with the Streamlit app).
+# Light red = high-weight rule; amber = moderate variance.
+HIGHLIGHT_HIGH = "F5B7B1"
+HIGHLIGHT_MODERATE = "FCE4B3"
+
+
+def highlight_fields(rules_fired: str | None) -> dict[str, str]:
+    """Map lead-sheet column names to hex fills for the rules that fired on a row."""
+    ids = {part for part in str(rules_fired or "").split("|") if part}
+    fills: dict[str, str] = {}
+    if "R01_AFTER_HOURS" in ids:
+        fills["timestamp"] = HIGHLIGHT_HIGH
+        fills["shift"] = HIGHLIGHT_HIGH
+    if "R02_LARGE_VARIANCE" in ids:
+        fills["variance_amount"] = HIGHLIGHT_HIGH
+        fills["variance_pct"] = HIGHLIGHT_HIGH
+    elif "R03_MODERATE_VARIANCE" in ids:
+        fills["variance_amount"] = HIGHLIGHT_MODERATE
+        fills["variance_pct"] = HIGHLIGHT_MODERATE
+    if "R04_MISSING_APPROVAL" in ids:
+        fills["approval_recorded"] = HIGHLIGHT_HIGH
+    if "R05_ELEVATED_USER_VOLUME" in ids:
+        fills["user_overrides_last_7_days"] = HIGHLIGHT_HIGH
+    return fills
+
+
 def load_rules(path: Path) -> dict:
     with path.open(encoding="utf-8") as fh:
         config = json.load(fh)
@@ -479,6 +506,28 @@ def write_excel(
     ).alignment = wrap
     ws.merge_cells(start_row=sign_row + 5, start_column=1, end_row=sign_row + 6, end_column=6)
 
+    legend_ct = sign_row + 8
+    ws.cell(legend_ct, 1, "7. Exception cell highlighting").font = font_section
+    ws.merge_cells(start_row=legend_ct + 1, start_column=1, end_row=legend_ct + 3, end_column=6)
+    ws.cell(
+        legend_ct + 1,
+        1,
+        "On the Exceptions sheet, only the cells that caused a rule to fire are highlighted "
+        "(not the entire row). Light red marks high-weight triggers: after-hours (timestamp and shift), "
+        "large variance (dollar and percent variance), missing approval (approval_recorded), and "
+        "elevated 7-day volume (user_overrides_last_7_days). Amber marks a moderate variance trigger "
+        "on the dollar and percent variance cells. Section 5 above still uses row shading for risk tier "
+        "(High / Medium) on the sample explanations.",
+    ).alignment = wrap
+    swatch_high = ws.cell(legend_ct + 4, 1, "")
+    swatch_high.fill = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_HIGH)
+    swatch_high.border = thin
+    ws.cell(legend_ct + 4, 2, "Light red — high-weight rule trigger").font = font_body
+    swatch_mod = ws.cell(legend_ct + 5, 1, "")
+    swatch_mod.fill = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_MODERATE)
+    swatch_mod.border = thin
+    ws.cell(legend_ct + 5, 2, "Amber — moderate variance trigger").font = font_body
+
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 48
     ws.column_dimensions["C"].width = 46
@@ -497,6 +546,10 @@ def write_excel(
     ws.sheet_properties.pageSetUpPr.fitToPage = True
 
     # --- Exceptions sheet ---
+    fill_trigger_high = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_HIGH)
+    fill_trigger_mod = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_MODERATE)
+    trigger_fills = {"high": fill_trigger_high, "mod": fill_trigger_mod}
+
     ex = wb.create_sheet("Exceptions")
     for col, header in enumerate(LEAD_FIELDS, start=1):
         cell = ex.cell(1, col, header)
@@ -504,7 +557,9 @@ def write_excel(
         cell.fill = fill_header
         cell.border = thin
         cell.alignment = ox["Alignment"](horizontal="center", wrap_text=True, vertical="center")
+    last_data_row = 1 + len(flagged)
     for r_idx, row in enumerate(flagged, start=2):
+        triggered = highlight_fields(row.get("rules_fired"))
         for c_idx, field in enumerate(LEAD_FIELDS, start=1):
             value = row.get(field, "")
             if field in {"rank", "risk_score", "user_overrides_last_7_days", "llm_rank"}:
@@ -521,16 +576,33 @@ def write_excel(
             cell.font = font_body
             cell.border = thin
             cell.alignment = wrap
-            if row.get("risk_tier") == "High":
-                cell.fill = fill_high
-            elif row.get("risk_tier") == "Medium":
-                cell.fill = fill_med
+            hex_fill = triggered.get(field)
+            if hex_fill:
+                cell.fill = trigger_fills["mod"] if hex_fill == HIGHLIGHT_MODERATE else trigger_fills["high"]
             if field in {"original_rate", "override_rate", "variance_amount"} and isinstance(value, float):
                 cell.number_format = '"$"#,##0.00'
             if field == "variance_pct" and isinstance(value, float):
                 cell.number_format = "0.00"
     ex.freeze_panes = "A2"
-    ex.auto_filter.ref = f"A1:{ox['get_column_letter'](len(LEAD_FIELDS))}{len(flagged) + 1}"
+    ex.auto_filter.ref = f"A1:{ox['get_column_letter'](len(LEAD_FIELDS))}{last_data_row}"
+    legend_row = last_data_row + 2
+    ex.cell(legend_row, 1, "Highlight legend (cells that triggered a rule)").font = font_section
+    ex.merge_cells(start_row=legend_row, start_column=1, end_row=legend_row, end_column=6)
+    legend_items = [
+        (HIGHLIGHT_HIGH, "Light red — high-weight trigger: after-hours (timestamp, shift); "
+         "large variance (variance amount and %); missing approval (approval_recorded); "
+         "elevated 7-day volume (user_overrides_last_7_days)."),
+        (HIGHLIGHT_MODERATE, "Amber — moderate variance trigger (variance amount and %)."),
+    ]
+    for i, (hex_color, caption) in enumerate(legend_items):
+        swatch = ex.cell(legend_row + 1 + i, 1, "")
+        swatch.fill = ox["PatternFill"]("solid", fgColor=hex_color)
+        swatch.border = thin
+        cell = ex.cell(legend_row + 1 + i, 2, caption)
+        cell.font = font_body
+        cell.alignment = wrap
+        ex.merge_cells(start_row=legend_row + 1 + i, start_column=2, end_row=legend_row + 1 + i, end_column=8)
+        ex.row_dimensions[legend_row + 1 + i].height = 28
     widths = {
         "rank": 8,
         "override_id": 14,
@@ -659,6 +731,16 @@ def write_control_test_markdown(
         "Conclusion (draft / demo): Exceptions above are provided for reviewer "
         "walkthrough of the monitoring prototype. No audit opinion is expressed. "
         "Population is synthetic.",
+        "",
+        "## 7. Exception cell highlighting",
+        "",
+        "On the Exceptions sheet of the Excel workpaper, only the cells that caused a rule "
+        "to fire are highlighted (not the entire row):",
+        "",
+        "- Light red — high-weight trigger: after-hours (timestamp, shift); large variance "
+        "($ and %); missing approval (`approval_recorded`); elevated 7-day volume "
+        "(`user_overrides_last_7_days`).",
+        "- Amber — moderate variance trigger ($ and % variance).",
         "",
     ]
     path.write_text("\n".join(lines), encoding="utf-8")

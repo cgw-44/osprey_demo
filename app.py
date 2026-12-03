@@ -17,6 +17,7 @@ import streamlit as st
 import flag_exceptions
 import generate_data
 import llm_rank
+from flag_exceptions import HIGHLIGHT_HIGH, HIGHLIGHT_MODERATE, highlight_fields
 
 ROOT = Path(__file__).resolve().parent
 OVERRIDES = ROOT / "rate_overrides.csv"
@@ -140,6 +141,17 @@ def run_llm(mode: str) -> str:
     )
 
 
+
+def style_trigger_cells(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a Styler-compatible style frame highlighting rule-triggering cells."""
+    styles = pd.DataFrame("", index=df.index, columns=df.columns)
+    for idx, row in df.iterrows():
+        for field, hex_color in highlight_fields(row.get("rules_fired")).items():
+            if field in styles.columns:
+                styles.at[idx, field] = f"background-color: #{hex_color}"
+    return styles
+
+
 def render() -> None:
     require_password()
     ensure_data()
@@ -200,7 +212,6 @@ def render() -> None:
             st.write(st.session_state["llm_status"])
 
         st.divider()
-        st.caption(f"Folder: `{ROOT}`")
 
     # Population summary
     stamps = pd.to_datetime(overrides["timestamp"])
@@ -239,7 +250,7 @@ def render() -> None:
         st.dataframe(
             chart_df.rename(columns={"rule": "Rule ID", "name": "Rule", "exceptions": "Count", "points": "Points"}),
             hide_index=True,
-            use_container_width=True,
+            width='stretch',
         )
 
     # Filters + table
@@ -272,11 +283,13 @@ def render() -> None:
             "property_id",
             "user_id",
             "timestamp",
+            "shift",
             "original_rate",
             "override_rate",
             "variance_amount",
             "variance_pct",
-            "shift",
+            "approval_recorded",
+            "user_overrides_last_7_days",
             "rules_fired",
             "risk_score",
             "risk_tier",
@@ -286,11 +299,20 @@ def render() -> None:
         ]
         if c in filtered.columns
     ]
+    table = filtered[display_cols].reset_index(drop=True)
+    styled = table.style.apply(style_trigger_cells, axis=None)
     st.dataframe(
-        filtered[display_cols],
+        styled,
         hide_index=True,
-        use_container_width=True,
+        width='stretch',
         height=360,
+    )
+    st.caption(
+        "Highlight legend: "
+        f"light red (#{HIGHLIGHT_HIGH}) marks a high-weight rule trigger — "
+        "after-hours (timestamp, shift), large variance ($ and %), "
+        "missing approval (approval_recorded), or elevated 7-day volume. "
+        f"Amber (#{HIGHLIGHT_MODERATE}) marks a moderate variance trigger ($ and %)."
     )
 
     dl1, dl2 = st.columns(2)
