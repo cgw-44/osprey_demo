@@ -152,6 +152,110 @@ def style_trigger_cells(df: pd.DataFrame) -> pd.DataFrame:
     return styles
 
 
+
+def render_raw_data(overrides: pd.DataFrame, lead: pd.DataFrame) -> None:
+    """Browse the raw rate-override population, with optional lead-sheet marking."""
+    st.subheader("Raw population")
+    st.caption(
+        "All rows from rate_overrides.csv as loaded (no scoring or flag columns). "
+        "The on_lead_sheet column marks whether the override appears on the exception lead sheet."
+    )
+    raw = overrides.copy()
+    lead_ids = set()
+    if "override_id" in lead.columns:
+        lead_ids = set(lead["override_id"].astype(str))
+    raw.insert(
+        0,
+        "on_lead_sheet",
+        raw["override_id"].astype(str).map(lambda oid: "Yes" if oid in lead_ids else "No"),
+    )
+
+    only_lead = st.toggle(
+        "Show only rows on the lead sheet",
+        value=False,
+        key="raw_only_lead",
+    )
+    search = st.text_input("Search all columns", value="", key="raw_search")
+
+    c1, c2, c3, c4 = st.columns(4)
+    properties = sorted(raw["property_id"].dropna().astype(str).unique().tolist())
+    users = sorted(raw["user_id"].dropna().astype(str).unique().tolist())
+    shifts = sorted(raw["shift"].dropna().astype(str).unique().tolist())
+    sel_props = c1.multiselect(
+        "Property ID",
+        properties,
+        default=[],
+        key="raw_property",
+        help="Leave empty to include all properties.",
+    )
+    sel_users = c2.multiselect(
+        "User ID",
+        users,
+        default=[],
+        key="raw_user",
+        help="Leave empty to include all users.",
+    )
+    sel_shifts = c3.multiselect(
+        "Shift",
+        shifts,
+        default=[],
+        key="raw_shift",
+        help="Leave empty to include all shifts.",
+    )
+    ts = pd.to_datetime(raw["timestamp"], errors="coerce")
+    min_d, max_d = ts.min().date(), ts.max().date()
+    date_range = c4.date_input(
+        "Date range",
+        value=(min_d, max_d),
+        min_value=min_d,
+        max_value=max_d,
+        key="raw_dates",
+    )
+
+    view = raw
+    view_ts = ts
+    if only_lead:
+        mask = view["on_lead_sheet"] == "Yes"
+        view = view[mask]
+        view_ts = view_ts[mask]
+    if sel_props:
+        mask = view["property_id"].astype(str).isin(sel_props)
+        view = view[mask]
+        view_ts = view_ts[mask]
+    if sel_users:
+        mask = view["user_id"].astype(str).isin(sel_users)
+        view = view[mask]
+        view_ts = view_ts[mask]
+    if sel_shifts:
+        mask = view["shift"].astype(str).isin(sel_shifts)
+        view = view[mask]
+        view_ts = view_ts[mask]
+    if isinstance(date_range, (list, tuple)) and len(date_range) == 2:
+        start, end = date_range
+        mask = (view_ts.dt.date >= start) & (view_ts.dt.date <= end)
+        view = view[mask]
+        view_ts = view_ts[mask]
+
+    query = (search or "").strip().lower()
+    if query:
+        col_mask = pd.Series(False, index=view.index)
+        for col in view.columns:
+            col_mask = col_mask | view[col].astype(str).str.lower().str.contains(
+                query, regex=False, na=False
+            )
+        view = view[col_mask]
+
+    st.caption(f"Showing {len(view):,} of {len(raw):,} rows")
+    st.dataframe(view, hide_index=True, width="stretch", height=420)
+    st.download_button(
+        "Download filtered CSV",
+        data=view.to_csv(index=False).encode("utf-8"),
+        file_name="rate_overrides_filtered.csv",
+        mime="text/csv",
+        key="raw_download",
+    )
+
+
 def render() -> None:
     require_password()
     ensure_data()
@@ -229,6 +333,14 @@ def render() -> None:
         f"High tier at {rules.get('high_tier_threshold', 11)}+"
     )
 
+    tab_exceptions, tab_raw = st.tabs(["Exceptions", "Raw data"])
+    with tab_exceptions:
+        _render_exceptions_tab(overrides, lead, rules)
+    with tab_raw:
+        render_raw_data(overrides, lead)
+
+
+def _render_exceptions_tab(overrides: pd.DataFrame, lead: pd.DataFrame, rules: dict) -> None:
     # Rules-fired chart
     st.subheader("Rules fired")
     counts = {}
