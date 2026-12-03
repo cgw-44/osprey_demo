@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate synthetic hotel front-desk rate-override data for the Osprey demo.
+"""Generate synthetic hotel front-desk rate-override data for the rate-override exception monitoring demo.
 
 All records are fictitious. No real property, guest, or employee data is used.
 """

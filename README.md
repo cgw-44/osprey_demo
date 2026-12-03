@@ -1,4 +1,4 @@
-# Project Osprey — Rate Override Exception Demo
+# Rate Override Exception Demo
 
 Synthetic hospitality (hotel front-desk) rate-override monitoring prototype for an internal-audit walkthrough. Some overrides are legitimate commercial decisions; others combine control gaps that can lead to revenue leakage (after-hours postings, large concessions, missing approvals, concentrated user activity).
 
@@ -6,7 +6,7 @@ Synthetic hospitality (hotel front-desk) rate-override monitoring prototype for 
 
 A Microsoft shop would typically run the optional LLM ranking step via **Azure OpenAI** or **Copilot Studio** inside their tenant. This demo calls the public xAI Grok API when a key is provided, and otherwise uses a clearly labelled mock so the rest of the pipeline still runs.
 
-This folder is prepared for a Streamlit Community Cloud deploy (so a reviewer can open the app remotely) but it has **not** been initialized as a git repo, pushed, or deployed yet.
+This repository is prepared for a Streamlit Community Cloud deploy so a reviewer can open the app remotely.
 
 ## Files
 
@@ -32,7 +32,7 @@ The lead sheet is not produced from POS voids data; that data set is out of scop
 Use Python 3.10+ (`python` or, on Windows, `py` if `python` is not on PATH).
 
 ```bash
-cd C:\Users\garre\dev\Osprey\demo
+# Run these commands from the repository root.
 python -m pip install -r requirements.txt
 
 python generate_data.py
@@ -75,8 +75,7 @@ A row is written to the lead sheet when `risk_score` ≥ **6**. Tier is **High**
 
 The app is deploy-ready for Streamlit Community Cloud:
 
-1. Publish this folder as a GitHub repo (not done here).
-2. Create a Community Cloud app pointed at `app.py`.
-3. In app secrets, set `APP_PASSWORD` (required for the gate) and optionally `XAI_API_KEY` / `XAI_MODEL`.
+1. Create a Community Cloud app pointed at `app.py` in this repository.
+2. In app secrets, set `APP_PASSWORD` (required for the gate) and optionally `XAI_API_KEY` / `XAI_MODEL`.
 
 Do not commit `.streamlit/secrets.toml` or `.env`.

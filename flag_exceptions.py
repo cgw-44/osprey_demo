@@ -320,7 +320,7 @@ def write_excel(
     ws["A1"] = "Rate Override Exception Testing — Control Test Workpaper"
     ws["A1"].font = font_title
     ws.merge_cells("A1:F1")
-    ws["A2"] = "Project Osprey demo — synthetic hospitality data only (no client data)"
+    ws["A2"] = "Rate-override exception monitoring demo — synthetic hospitality data only (no client data)"
     ws["A2"].font = ox["Font"](name="Calibri", size=10, italic=True, color="666666")
     ws.merge_cells("A2:F2")
 
@@ -582,7 +582,7 @@ def write_control_test_markdown(
     lines = [
         "# Rate Override Exception Testing — Control Test Workpaper",
         "",
-        "_Project Osprey demo — synthetic hospitality data only (no client data)._",
+        "_Rate-override exception monitoring demo — synthetic hospitality data only (no client data)._",
         "",
         "## 1. Objective",
         "",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Streamlit review app for the Project Osprey rate-override demo.
+"""Streamlit review app for the rate-override exception monitoring demo.
 
 Run from this folder:  streamlit run app.py
 All paths are resolved relative to this file so the app works locally and on
@@ -25,7 +25,7 @@ EXCEL = ROOT / "lead_sheet.xlsx"
 RULES = ROOT / "rules.json"
 
 st.set_page_config(
-    page_title="Osprey Rate-Override Monitor",
+    page_title="Rate-Override Exception Monitor",
     page_icon="🏨",
     layout="wide",
 )
@@ -53,7 +53,7 @@ def require_password() -> None:
         return
     if st.session_state.get("authenticated"):
         return
-    st.title("Osprey Rate-Override Monitor")
+    st.title("Rate-Override Exception Monitor")
     st.caption("Demo access is password-protected.")
     entered = st.text_input("Password", type="password", key="login_password")
     if st.button("Enter") or entered:
@@ -144,7 +144,7 @@ def render() -> None:
     require_password()
     ensure_data()
 
-    st.title("Osprey Rate-Override Monitor")
+    st.title("Rate-Override Exception Monitor")
     st.caption(
         "Hospitality internal-audit prototype — **synthetic data only**. "
         "Flagged exceptions from a transparent rules pipeline, with an optional LLM ranking step."
