@@ -148,7 +148,7 @@ def style_trigger_cells(df: pd.DataFrame) -> pd.DataFrame:
     for idx, row in df.iterrows():
         for field, hex_color in highlight_fields(row.get("rules_fired")).items():
             if field in styles.columns:
-                styles.at[idx, field] = f"background-color: #{hex_color}"
+                styles.at[idx, field] = f"background-color: #{hex_color}; color: #000000"
     return styles
 
 
