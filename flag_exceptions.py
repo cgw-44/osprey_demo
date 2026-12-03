@@ -1,0 +1,774 @@
+#!/usr/bin/env python3
+"""Apply config-driven rules to synthetic rate overrides and write a lead sheet.
+
+Uses only the Python standard library for scoring, CSV output, and the rules log.
+Excel export uses openpyxl when installed; otherwise a Markdown control-test
+summary is written instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+LEAD_FIELDS = [
+    "rank",
+    "override_id",
+    "property_id",
+    "user_id",
+    "timestamp",
+    "original_rate",
+    "override_rate",
+    "variance_amount",
+    "variance_pct",
+    "shift",
+    "approval_recorded",
+    "user_overrides_last_7_days",
+    "rules_fired",
+    "reasons",
+    "risk_score",
+    "risk_tier",
+    "llm_rank",
+    "llm_note",
+    "suggested_action",
+]
+
+
+def load_rules(path: Path) -> dict:
+    with path.open(encoding="utf-8") as fh:
+        config = json.load(fh)
+    if "rules" not in config or "score_threshold" not in config:
+        raise ValueError(f"Rules file {path} must include 'rules' and 'score_threshold'")
+    return config
+
+
+def load_overrides(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise ValueError(f"No rows found in {path}")
+    return rows
+
+
+def _hour(ts: datetime) -> int:
+    return ts.hour
+
+
+def parse_ts(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+def evaluate_row(row: dict, config: dict) -> dict:
+    rules = {r["id"]: r for r in config["rules"]}
+    ts = parse_ts(row["timestamp"])
+    original = float(row["original_rate"])
+    override = float(row["override_rate"])
+    variance_amount = round(original - override, 2)
+    variance_pct = float(row["variance_pct"])
+    if original:
+        # Prefer the cash difference so display stays consistent with the file
+        variance_pct = round(variance_amount / original * 100.0, 2)
+    approval = (row.get("approval_recorded") or "").strip().upper()
+    volume = int(float(row.get("user_overrides_last_7_days") or 0))
+    shift = row.get("shift") or ""
+
+    fired: list[dict] = []
+
+    r01 = rules["R01_AFTER_HOURS"]
+    start = int(r01["params"]["day_start_hour"])
+    end = int(r01["params"]["day_end_hour"])
+    after_hours = ts.hour < start or ts.hour >= end or shift == "Overnight"
+    if after_hours:
+        fired.append(
+            {
+                "id": r01["id"],
+                "reason": (
+                    f"After-hours posting at {ts.strftime('%H:%M')} "
+                    f"({shift} shift; window is {start:02d}:00-{end:02d}:00)"
+                ),
+                "points": int(r01["points"]),
+            }
+        )
+
+    r02 = rules["R02_LARGE_VARIANCE"]
+    r03 = rules["R03_MODERATE_VARIANCE"]
+    large_cut = float(r02["params"]["threshold_pct"])
+    mod_cut = float(r03["params"]["threshold_pct"])
+    if variance_pct >= large_cut:
+        fired.append(
+            {
+                "id": r02["id"],
+                "reason": f"Large rate variance of {variance_pct:.2f}% (threshold {large_cut:.0f}%)",
+                "points": int(r02["points"]),
+            }
+        )
+    elif variance_pct >= mod_cut:
+        fired.append(
+            {
+                "id": r03["id"],
+                "reason": f"Moderate rate variance of {variance_pct:.2f}% (threshold {mod_cut:.0f}%)",
+                "points": int(r03["points"]),
+            }
+        )
+
+    r04 = rules["R04_MISSING_APPROVAL"]
+    if approval == "N":
+        fired.append(
+            {
+                "id": r04["id"],
+                "reason": "No approval recorded for this override",
+                "points": int(r04["points"]),
+            }
+        )
+
+    r05 = rules["R05_ELEVATED_USER_VOLUME"]
+    vol_cut = int(r05["params"]["threshold"])
+    if volume >= vol_cut:
+        fired.append(
+            {
+                "id": r05["id"],
+                "reason": f"User posted {volume} overrides in the trailing 7 days (threshold {vol_cut})",
+                "points": int(r05["points"]),
+            }
+        )
+
+    score = sum(item["points"] for item in fired)
+    high_cut = int(config.get("high_tier_threshold", 11))
+    if score >= high_cut:
+        tier = "High"
+    elif score >= int(config["score_threshold"]):
+        tier = "Medium"
+    else:
+        tier = "Low"
+
+    return {
+        "override_id": row["override_id"],
+        "property_id": row["property_id"],
+        "user_id": row["user_id"],
+        "timestamp": row["timestamp"],
+        "original_rate": f"{original:.2f}",
+        "override_rate": f"{override:.2f}",
+        "variance_amount": f"{variance_amount:.2f}",
+        "variance_pct": f"{variance_pct:.2f}",
+        "shift": shift,
+        "approval_recorded": approval or row.get("approval_recorded", ""),
+        "user_overrides_last_7_days": volume,
+        "rules_fired": "|".join(item["id"] for item in fired),
+        "reasons": "; ".join(item["reason"] for item in fired),
+        "risk_score": score,
+        "risk_tier": tier,
+        "llm_rank": row.get("llm_rank", ""),
+        "llm_note": row.get("llm_note", ""),
+        "suggested_action": suggested_action(tier, fired),
+        "_fired": fired,
+    }
+
+
+def suggested_action(tier: str, fired: list[dict]) -> str:
+    ids = {item["id"] for item in fired}
+    if tier == "High" and "R04_MISSING_APPROVAL" in ids:
+        return (
+            "Escalate for manager review; confirm authorization and "
+            "supporting folio documentation."
+        )
+    if tier == "High":
+        return "Prioritize for reviewer testing; inspect override rationale and guest stay record."
+    if "R04_MISSING_APPROVAL" in ids:
+        return "Request approval documentation or supervisory attestation."
+    if "R01_AFTER_HOURS" in ids:
+        return "Confirm night-audit / duty-manager authorization for the off-hours change."
+    if "R02_LARGE_VARIANCE" in ids or "R03_MODERATE_VARIANCE" in ids:
+        return "Sample for reasonableness against BAR and occupancy conditions."
+    if "R05_ELEVATED_USER_VOLUME" in ids:
+        return "Review the user's recent override pattern for concentration or policy workarounds."
+    return "Review for reasonableness and document the disposition."
+
+
+def flag_rows(rows: list[dict], config: dict) -> list[dict]:
+    scored = [evaluate_row(row, config) for row in rows]
+    threshold = int(config["score_threshold"])
+    flagged = [r for r in scored if r["risk_score"] >= threshold]
+    flagged.sort(key=lambda r: (-r["risk_score"], r["timestamp"], r["override_id"]))
+    for i, row in enumerate(flagged, start=1):
+        row["rank"] = i
+    return flagged
+
+
+def write_lead_csv(flagged: list[dict], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=LEAD_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        for row in flagged:
+            writer.writerow({k: row.get(k, "") for k in LEAD_FIELDS})
+
+
+def write_rules_log(
+    *,
+    log_dir: Path,
+    config: dict,
+    config_path: Path,
+    source_path: Path,
+    lead_path: Path,
+    n_in: int,
+    flagged: list[dict],
+    run_at: datetime,
+) -> Path:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stamp = run_at.strftime("%Y%m%d_%H%M%S")
+    path = log_dir / f"rules_run_{stamp}.json"
+    rule_counts = Counter()
+    for row in flagged:
+        for item in row.get("_fired") or []:
+            rule_counts[item["id"]] += 1
+        if not row.get("_fired") and row.get("rules_fired"):
+            for rid in str(row["rules_fired"]).split("|"):
+                if rid:
+                    rule_counts[rid] += 1
+
+    payload = {
+        "run_at": run_at.isoformat(timespec="seconds"),
+        "rules_file": str(config_path),
+        "source_file": str(source_path),
+        "lead_sheet": str(lead_path),
+        "score_threshold": int(config["score_threshold"]),
+        "high_tier_threshold": int(config.get("high_tier_threshold", 11)),
+        "rules": [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "description": r["description"],
+                "points": r["points"],
+                "params": r.get("params", {}),
+                "exceptions_flagged": int(rule_counts.get(r["id"], 0)),
+            }
+            for r in config["rules"]
+        ],
+        "row_counts": {
+            "population": n_in,
+            "exceptions": len(flagged),
+            "high": sum(1 for r in flagged if r["risk_tier"] == "High"),
+            "medium": sum(1 for r in flagged if r["risk_tier"] == "Medium"),
+        },
+        "rules_fired_counts": dict(rule_counts),
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return path
+
+
+def _try_import_openpyxl():
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+
+        return {
+            "Workbook": Workbook,
+            "Alignment": Alignment,
+            "Border": Border,
+            "Font": Font,
+            "PatternFill": PatternFill,
+            "Side": Side,
+            "get_column_letter": get_column_letter,
+        }
+    except ImportError:
+        return None
+
+
+def write_excel(
+    flagged: list[dict],
+    population: list[dict],
+    config: dict,
+    path: Path,
+    log_payload_counts: dict,
+) -> Path | None:
+    ox = _try_import_openpyxl()
+    if ox is None:
+        return None
+
+    wb = ox["Workbook"]()
+    font_title = ox["Font"](name="Calibri", size=16, bold=True, color="1B4F72")
+    font_section = ox["Font"](name="Calibri", size=12, bold=True, color="1B4F72")
+    font_header = ox["Font"](name="Calibri", size=10, bold=True, color="FFFFFF")
+    font_body = ox["Font"](name="Calibri", size=10)
+    font_bold = ox["Font"](name="Calibri", size=10, bold=True)
+    fill_header = ox["PatternFill"]("solid", fgColor="1B4F72")
+    fill_high = ox["PatternFill"]("solid", fgColor="F5B7B1")
+    fill_med = ox["PatternFill"]("solid", fgColor="FCE4B3")
+    fill_label = ox["PatternFill"]("solid", fgColor="D6EAF8")
+    thin = ox["Border"](
+        left=ox["Side"](style="thin", color="BFBFBF"),
+        right=ox["Side"](style="thin", color="BFBFBF"),
+        top=ox["Side"](style="thin", color="BFBFBF"),
+        bottom=ox["Side"](style="thin", color="BFBFBF"),
+    )
+    wrap = ox["Alignment"](wrap_text=True, vertical="top")
+
+    stamps = [parse_ts(r["timestamp"]) for r in population]
+    properties = sorted({r["property_id"] for r in population})
+    rule_counts = log_payload_counts
+
+    # --- Control Test sheet ---
+    ws = wb.active
+    ws.title = "Control Test"
+    ws["A1"] = "Rate Override Exception Testing — Control Test Workpaper"
+    ws["A1"].font = font_title
+    ws.merge_cells("A1:F1")
+    ws["A2"] = "Project Osprey demo — synthetic hospitality data only (no client data)"
+    ws["A2"].font = ox["Font"](name="Calibri", size=10, italic=True, color="666666")
+    ws.merge_cells("A2:F2")
+
+    def label_value(cell_l, label, cell_v, value, row_idx):
+        ws[cell_l] = label
+        ws[cell_l].font = font_bold
+        ws[cell_l].fill = fill_label
+        ws[cell_v] = value
+        ws[cell_v].font = font_body
+        ws[cell_v].alignment = wrap
+
+    ws["A4"] = "1. Objective"
+    ws["A4"].font = font_section
+    ws.merge_cells("A5:F7")
+    ws["A5"] = (
+        "Test whether front-desk rate overrides posted in the property management "
+        "system are authorized, reasonable in amount, and executed within approved "
+        "hours and volume expectations. The test is designed to surface combinations "
+        "associated with revenue leakage or control gaps (after-hours postings, large "
+        "discounts, missing approvals, and concentrated user activity) while recognizing "
+        "that some overrides are legitimate commercial decisions."
+    )
+    ws["A5"].alignment = wrap
+    ws["A5"].font = font_body
+
+    ws["A9"] = "2. Population"
+    ws["A9"].font = font_section
+    label_value("A10", "Source file", "B10", "rate_overrides.csv (synthetic)", 10)
+    label_value("A11", "Population size", "B11", f"{len(population)} rate-override transactions", 11)
+    label_value(
+        "A12",
+        "Period",
+        "B12",
+        f"{min(stamps).date().isoformat()} through {max(stamps).date().isoformat()}",
+        12,
+    )
+    label_value("A13", "Properties in scope", "B13", ", ".join(properties), 13)
+    label_value(
+        "A14",
+        "Users in scope",
+        "B14",
+        f"{len({r['user_id'] for r in population})} front-desk user IDs",
+        14,
+    )
+    label_value(
+        "A15",
+        "Selection",
+        "B15",
+        (
+            f"All population rows were scored. Rows with risk_score >= "
+            f"{int(config['score_threshold'])} were retained as exceptions "
+            f"({len(flagged)} items)."
+        ),
+        15,
+    )
+    ws.merge_cells("B10:F10")
+    ws.merge_cells("B11:F11")
+    ws.merge_cells("B12:F12")
+    ws.merge_cells("B13:F13")
+    ws.merge_cells("B14:F14")
+    ws.merge_cells("B15:F15")
+
+    ws["A17"] = "3. Attributes tested"
+    ws["A17"].font = font_section
+    attr_headers = ["Rule ID", "Attribute / rule", "Threshold / test", "Points", "Exceptions"]
+    for col, header in enumerate(attr_headers, start=1):
+        cell = ws.cell(18, col, header)
+        cell.font = font_header
+        cell.fill = fill_header
+        cell.border = thin
+
+    for i, rule in enumerate(config["rules"], start=19):
+        params = rule.get("params") or {}
+        if rule["id"] == "R01_AFTER_HOURS":
+            thresh = (
+                f"Hour < {params.get('day_start_hour', 6):02d}:00 or "
+                f">= {params.get('day_end_hour', 22):02d}:00, or Overnight shift"
+            )
+        elif rule["id"] in ("R02_LARGE_VARIANCE", "R03_MODERATE_VARIANCE"):
+            thresh = f"variance_pct >= {params.get('threshold_pct')}%"
+        elif rule["id"] == "R04_MISSING_APPROVAL":
+            thresh = "approval_recorded = N"
+        elif rule["id"] == "R05_ELEVATED_USER_VOLUME":
+            thresh = f"user_overrides_last_7_days >= {params.get('threshold')}"
+        else:
+            thresh = json.dumps(params) if params else "See description"
+        values = [
+            rule["id"],
+            f"{rule['name']}: {rule['description']}",
+            thresh,
+            rule["points"],
+            int(rule_counts.get(rule["id"], 0)),
+        ]
+        for col, value in enumerate(values, start=1):
+            cell = ws.cell(i, col, value)
+            cell.font = font_body
+            cell.border = thin
+            cell.alignment = wrap
+    last_attr = 18 + len(config["rules"])
+
+    results_row = last_attr + 2
+    ws.cell(results_row, 1, "4. Exception results").font = font_section
+    n_high = sum(1 for r in flagged if r["risk_tier"] == "High")
+    n_med = sum(1 for r in flagged if r["risk_tier"] == "Medium")
+    ws.cell(
+        results_row + 1,
+        1,
+        (
+            f"{len(flagged)} exceptions identified from {len(population)} population rows "
+            f"({n_high} High, {n_med} Medium). Scoring: High if risk_score >= "
+            f"{int(config.get('high_tier_threshold', 11))}; Medium if risk_score >= "
+            f"{int(config['score_threshold'])}. Lead sheet is ranked by risk_score descending."
+        ),
+    ).alignment = wrap
+    ws.merge_cells(start_row=results_row + 1, start_column=1, end_row=results_row + 2, end_column=6)
+
+    sample_row = results_row + 4
+    ws.cell(sample_row, 1, "5. Sample explanations (highest-ranked exceptions)").font = font_section
+    sample_headers = ["Rank", "Override ID", "Tier", "Score", "Explanation"]
+    for col, header in enumerate(sample_headers, start=1):
+        cell = ws.cell(sample_row + 1, col, header)
+        cell.font = font_header
+        cell.fill = fill_header
+        cell.border = thin
+    samples = flagged[:8]
+    for i, row in enumerate(samples):
+        values = [row["rank"], row["override_id"], row["risk_tier"], row["risk_score"], row["reasons"]]
+        for col, value in enumerate(values, start=1):
+            cell = ws.cell(sample_row + 2 + i, col, value)
+            cell.font = font_body
+            cell.border = thin
+            cell.alignment = wrap
+            if row["risk_tier"] == "High":
+                cell.fill = fill_high
+            elif row["risk_tier"] == "Medium":
+                cell.fill = fill_med
+    sign_row = sample_row + 2 + len(samples) + 2
+    ws.cell(sign_row, 1, "6. Reviewer sign-off").font = font_section
+    sign_headers = ["Role", "Name", "Date", "Conclusion / comments"]
+    for col, header in enumerate(sign_headers, start=1):
+        cell = ws.cell(sign_row + 1, col, header)
+        cell.font = font_header
+        cell.fill = fill_header
+        cell.border = thin
+    for i, role in enumerate(("Prepared by", "Reviewed by")):
+        ws.cell(sign_row + 2 + i, 1, role).font = font_body
+        for col in range(1, 5):
+            cell = ws.cell(sign_row + 2 + i, col, ws.cell(sign_row + 2 + i, col).value)
+            cell.border = thin
+            cell.font = font_body
+    ws.cell(
+        sign_row + 5,
+        1,
+        "Conclusion (draft / demo): Exceptions above are provided for reviewer walkthrough of the "
+        "monitoring prototype. No audit opinion is expressed. Population is synthetic.",
+    ).alignment = wrap
+    ws.merge_cells(start_row=sign_row + 5, start_column=1, end_row=sign_row + 6, end_column=6)
+
+    ws.column_dimensions["A"].width = 28
+    ws.column_dimensions["B"].width = 48
+    ws.column_dimensions["C"].width = 46
+    ws.column_dimensions["D"].width = 14
+    ws.column_dimensions["E"].width = 70
+    ws.column_dimensions["F"].width = 18
+    ws.row_dimensions[1].height = 22
+    ws.row_dimensions[5].height = 62
+    ws["A5"].alignment = wrap
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
+    ws.print_title_rows = "1:2"
+    ws.page_setup.paperSize = ws.PAPERSIZE_TABLOID
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+    # --- Exceptions sheet ---
+    ex = wb.create_sheet("Exceptions")
+    for col, header in enumerate(LEAD_FIELDS, start=1):
+        cell = ex.cell(1, col, header)
+        cell.font = font_header
+        cell.fill = fill_header
+        cell.border = thin
+        cell.alignment = ox["Alignment"](horizontal="center", wrap_text=True, vertical="center")
+    for r_idx, row in enumerate(flagged, start=2):
+        for c_idx, field in enumerate(LEAD_FIELDS, start=1):
+            value = row.get(field, "")
+            if field in {"rank", "risk_score", "user_overrides_last_7_days", "llm_rank"}:
+                try:
+                    value = int(value) if str(value) != "" else ""
+                except (TypeError, ValueError):
+                    pass
+            elif field in {"original_rate", "override_rate", "variance_amount", "variance_pct"}:
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    pass
+            cell = ex.cell(r_idx, c_idx, value)
+            cell.font = font_body
+            cell.border = thin
+            cell.alignment = wrap
+            if row.get("risk_tier") == "High":
+                cell.fill = fill_high
+            elif row.get("risk_tier") == "Medium":
+                cell.fill = fill_med
+            if field in {"original_rate", "override_rate", "variance_amount"} and isinstance(value, float):
+                cell.number_format = '"$"#,##0.00'
+            if field == "variance_pct" and isinstance(value, float):
+                cell.number_format = "0.00"
+    ex.freeze_panes = "A2"
+    ex.auto_filter.ref = f"A1:{ox['get_column_letter'](len(LEAD_FIELDS))}{len(flagged) + 1}"
+    widths = {
+        "rank": 8,
+        "override_id": 14,
+        "property_id": 12,
+        "user_id": 10,
+        "timestamp": 20,
+        "original_rate": 14,
+        "override_rate": 14,
+        "variance_amount": 16,
+        "variance_pct": 12,
+        "shift": 12,
+        "approval_recorded": 18,
+        "user_overrides_last_7_days": 16,
+        "rules_fired": 42,
+        "reasons": 60,
+        "risk_score": 12,
+        "risk_tier": 12,
+        "llm_rank": 10,
+        "llm_note": 50,
+        "suggested_action": 46,
+    }
+    for col, field in enumerate(LEAD_FIELDS, start=1):
+        ex.column_dimensions[ox["get_column_letter"](col)].width = widths.get(field, 16)
+    ex.row_dimensions[1].height = 22
+    ex.page_setup.orientation = "landscape"
+    ex.page_setup.fitToPage = True
+    ex.page_setup.fitToWidth = 1
+    ex.page_setup.fitToHeight = 0
+    ex.page_setup.paperSize = ex.PAPERSIZE_TABLOID
+    ex.sheet_view.showGridLines = False
+    ex.print_title_rows = "1:1"
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+    return path
+
+
+def write_control_test_markdown(
+    flagged: list[dict],
+    population: list[dict],
+    config: dict,
+    path: Path,
+    rule_counts: dict,
+) -> Path:
+    stamps = [parse_ts(r["timestamp"]) for r in population]
+    properties = ", ".join(sorted({r["property_id"] for r in population}))
+    n_high = sum(1 for r in flagged if r["risk_tier"] == "High")
+    n_med = sum(1 for r in flagged if r["risk_tier"] == "Medium")
+    lines = [
+        "# Rate Override Exception Testing — Control Test Workpaper",
+        "",
+        "_Project Osprey demo — synthetic hospitality data only (no client data)._",
+        "",
+        "## 1. Objective",
+        "",
+        "Test whether front-desk rate overrides posted in the property management "
+        "system are authorized, reasonable in amount, and executed within approved "
+        "hours and volume expectations. The test surfaces combinations associated "
+        "with revenue leakage or control gaps (after-hours postings, large discounts, "
+        "missing approvals, and concentrated user activity).",
+        "",
+        "## 2. Population",
+        "",
+        f"- Source file: rate_overrides.csv (synthetic)",
+        f"- Population size: {len(population)} rate-override transactions",
+        f"- Period: {min(stamps).date().isoformat()} through {max(stamps).date().isoformat()}",
+        f"- Properties in scope: {properties}",
+        f"- Users in scope: {len({r['user_id'] for r in population})} front-desk user IDs",
+        f"- Selection: all rows scored; risk_score >= {int(config['score_threshold'])} retained "
+        f"({len(flagged)} exceptions).",
+        "",
+        "## 3. Attributes tested",
+        "",
+        "| Rule ID | Attribute / rule | Threshold / test | Points | Exceptions |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for rule in config["rules"]:
+        params = rule.get("params") or {}
+        if rule["id"] == "R01_AFTER_HOURS":
+            thresh = (
+                f"Hour < {params.get('day_start_hour', 6):02d}:00 or "
+                f">= {params.get('day_end_hour', 22):02d}:00, or Overnight shift"
+            )
+        elif rule["id"] in ("R02_LARGE_VARIANCE", "R03_MODERATE_VARIANCE"):
+            thresh = f"variance_pct >= {params.get('threshold_pct')}%"
+        elif rule["id"] == "R04_MISSING_APPROVAL":
+            thresh = "approval_recorded = N"
+        elif rule["id"] == "R05_ELEVATED_USER_VOLUME":
+            thresh = f"user_overrides_last_7_days >= {params.get('threshold')}"
+        else:
+            thresh = json.dumps(params) if params else "See description"
+        desc = rule["description"].replace("|", "/")
+        lines.append(
+            f"| {rule['id']} | {rule['name']}: {desc} | {thresh} | {rule['points']} | "
+            f"{int(rule_counts.get(rule['id'], 0))} |"
+        )
+    lines += [
+        "",
+        "## 4. Exception results",
+        "",
+        f"{len(flagged)} exceptions identified from {len(population)} population rows "
+        f"({n_high} High, {n_med} Medium). High if risk_score >= "
+        f"{int(config.get('high_tier_threshold', 11))}; Medium if risk_score >= "
+        f"{int(config['score_threshold'])}.",
+        "",
+        "## 5. Sample explanations (highest-ranked exceptions)",
+        "",
+        "| Rank | Override ID | Tier | Score | Explanation |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for row in flagged[:8]:
+        reason = str(row.get("reasons", "")).replace("|", "/")
+        lines.append(
+            f"| {row['rank']} | {row['override_id']} | {row['risk_tier']} | "
+            f"{row['risk_score']} | {reason} |"
+        )
+    lines += [
+        "",
+        "## 6. Reviewer sign-off",
+        "",
+        "| Role | Name | Date | Conclusion / comments |",
+        "| --- | --- | --- | --- |",
+        "| Prepared by |  |  |  |",
+        "| Reviewed by |  |  |  |",
+        "",
+        "Conclusion (draft / demo): Exceptions above are provided for reviewer "
+        "walkthrough of the monitoring prototype. No audit opinion is expressed. "
+        "Population is synthetic.",
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def run(
+    *,
+    source_path: Path | None = None,
+    rules_path: Path | None = None,
+    lead_path: Path | None = None,
+    excel_path: Path | None = None,
+    log_dir: Path | None = None,
+) -> dict:
+    source_path = source_path or (ROOT / "rate_overrides.csv")
+    rules_path = rules_path or (ROOT / "rules.json")
+    lead_path = lead_path or (ROOT / "lead_sheet.csv")
+    excel_path = excel_path or (ROOT / "lead_sheet.xlsx")
+    log_dir = log_dir or (ROOT / "logs")
+    md_path = ROOT / "control_test.md"
+
+    config = load_rules(rules_path)
+    population = load_overrides(source_path)
+    flagged = flag_rows(population, config)
+    # Preserve any existing LLM columns if we are re-flagging an updated source
+    write_lead_csv(flagged, lead_path)
+
+    run_at = datetime.now()
+    log_path = write_rules_log(
+        log_dir=log_dir,
+        config=config,
+        config_path=rules_path,
+        source_path=source_path,
+        lead_path=lead_path,
+        n_in=len(population),
+        flagged=flagged,
+        run_at=run_at,
+    )
+    rule_counts = Counter()
+    for row in flagged:
+        for rid in str(row.get("rules_fired") or "").split("|"):
+            if rid:
+                rule_counts[rid] += 1
+
+    excel_written = write_excel(flagged, population, config, excel_path, rule_counts)
+    md_written = None
+    if excel_written is None:
+        md_written = write_control_test_markdown(
+            flagged, population, config, md_path, rule_counts
+        )
+
+    return {
+        "population": len(population),
+        "exceptions": len(flagged),
+        "high": sum(1 for r in flagged if r["risk_tier"] == "High"),
+        "medium": sum(1 for r in flagged if r["risk_tier"] == "Medium"),
+        "score_threshold": int(config["score_threshold"]),
+        "high_tier_threshold": int(config.get("high_tier_threshold", 11)),
+        "rule_counts": dict(rule_counts),
+        "flagged": flagged,
+        "lead_path": lead_path,
+        "excel_path": excel_written,
+        "markdown_path": md_written,
+        "log_path": log_path,
+        "config": config,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=ROOT / "rate_overrides.csv")
+    parser.add_argument("--rules", type=Path, default=ROOT / "rules.json")
+    parser.add_argument("--lead-sheet", type=Path, default=ROOT / "lead_sheet.csv")
+    parser.add_argument("--excel", type=Path, default=ROOT / "lead_sheet.xlsx")
+    parser.add_argument("--log-dir", type=Path, default=ROOT / "logs")
+    args = parser.parse_args(argv)
+
+    result = run(
+        source_path=args.source,
+        rules_path=args.rules,
+        lead_path=args.lead_sheet,
+        excel_path=args.excel,
+        log_dir=args.log_dir,
+    )
+    print("Rate-override exception run")
+    print(f"  Population:     {result['population']}")
+    print(f"  Exceptions:     {result['exceptions']}  "
+          f"(High {result['high']}, Medium {result['medium']})")
+    print(f"  Score cutoff:   {result['score_threshold']}  "
+          f"(High tier at {result['high_tier_threshold']}+)")
+    print("  Rules fired:")
+    for rule in result["config"]["rules"]:
+        print(f"    {rule['id']:28s} {result['rule_counts'].get(rule['id'], 0):3d}  "
+              f"({rule['points']} pts)")
+    print(f"  Lead sheet:     {result['lead_path']}")
+    if result["excel_path"]:
+        print(f"  Excel:          {result['excel_path']}")
+    if result["markdown_path"]:
+        print(f"  Control test:   {result['markdown_path']}  (openpyxl not installed)")
+    print(f"  Rules log:      {result['log_path']}")
+    if result["flagged"]:
+        print("  Top 5:")
+        for row in result["flagged"][:5]:
+            print(
+                f"    {row['rank']:>2}. {row['override_id']}  "
+                f"{row['risk_tier']:6s}  score={row['risk_score']}  "
+                f"{row['user_id']}  {row['timestamp']}  {row['rules_fired']}"
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

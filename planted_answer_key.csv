@@ -1,0 +1,20 @@
+override_id,plant_tier,signals,notes
+OV0324,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0333,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0334,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0344,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0345,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0358,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0359,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0377,high,after-hours|large-variance|missing-approval|elevated-volume,"Planted high-risk combination: overnight posting, discount >35%, no approval, and a busy 7-day window for this user."
+OV0025,medium,large-variance,Decoy: large variance but approved and posted in business hours.
+OV0048,medium,large-variance,Decoy: large variance but approved and posted in business hours.
+OV0105,medium,after-hours,Decoy: after-hours posting only; small approved discount.
+OV0145,medium,after-hours,Decoy: after-hours posting only; small approved discount.
+OV0153,medium,after-hours|large-variance,"Decoy: after-hours plus large variance, but approval is recorded."
+OV0188,medium,after-hours|large-variance,"Decoy: after-hours plus large variance, but approval is recorded."
+OV0216,medium,large-variance|missing-approval,Decoy: large unapproved variance during business hours (no volume spike).
+OV0284,medium,large-variance|missing-approval,Decoy: large unapproved variance during business hours (no volume spike).
+OV0312,medium,moderate-variance|missing-approval,Decoy: moderate unapproved variance during business hours.
+OV0360,medium,after-hours|missing-approval,"Decoy: after-hours with no approval, but only a small discount."
+OV0378,medium,after-hours|missing-approval,"Decoy: after-hours with no approval, but only a small discount."

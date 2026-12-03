@@ -1,0 +1,51 @@
+{
+  "score_threshold": 6,
+  "high_tier_threshold": 11,
+  "currency": "USD",
+  "rules": [
+    {
+      "id": "R01_AFTER_HOURS",
+      "name": "After-hours override",
+      "description": "Override posted outside the standard 06:00-22:00 front-desk window, or on the Overnight shift.",
+      "points": 3,
+      "params": {
+        "day_start_hour": 6,
+        "day_end_hour": 22
+      }
+    },
+    {
+      "id": "R02_LARGE_VARIANCE",
+      "name": "Large rate variance",
+      "description": "Override reduces the original rate by 35% or more.",
+      "points": 4,
+      "params": {
+        "threshold_pct": 35
+      }
+    },
+    {
+      "id": "R03_MODERATE_VARIANCE",
+      "name": "Moderate rate variance",
+      "description": "Override reduces the original rate by 20% or more but less than the large-variance threshold. Does not stack with R02.",
+      "points": 2,
+      "params": {
+        "threshold_pct": 20
+      }
+    },
+    {
+      "id": "R04_MISSING_APPROVAL",
+      "name": "Missing approval",
+      "description": "No approval is recorded for the override (approval_recorded = N).",
+      "points": 4,
+      "params": {}
+    },
+    {
+      "id": "R05_ELEVATED_USER_VOLUME",
+      "name": "Elevated user volume (7-day window)",
+      "description": "The same user posted 10 or more overrides in the trailing 7-day window.",
+      "points": 3,
+      "params": {
+        "threshold": 10
+      }
+    }
+  ]
+}

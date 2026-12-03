@@ -1,0 +1,19 @@
+# Local secrets and keys
+.streamlit/secrets.toml
+.env
+.env.*
+
+# Runtime output
+logs/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+.env-runtime/
+.pyruntime/
+
+# OS / editor
+.DS_Store
+Thumbs.db

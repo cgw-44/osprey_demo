@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Streamlit review app for the Project Osprey rate-override demo.
+
+Run from this folder:  streamlit run app.py
+All paths are resolved relative to this file so the app works locally and on
+Streamlit Community Cloud.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+import flag_exceptions
+import generate_data
+import llm_rank
+
+ROOT = Path(__file__).resolve().parent
+OVERRIDES = ROOT / "rate_overrides.csv"
+LEAD = ROOT / "lead_sheet.csv"
+EXCEL = ROOT / "lead_sheet.xlsx"
+RULES = ROOT / "rules.json"
+
+st.set_page_config(
+    page_title="Osprey Rate-Override Monitor",
+    page_icon="🏨",
+    layout="wide",
+)
+
+
+def _secret(name: str) -> str | None:
+    """Read a value from Streamlit secrets if present; never raise."""
+    try:
+        value = st.secrets.get(name)
+    except Exception:
+        return None
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def require_password() -> None:
+    password = _secret("APP_PASSWORD")
+    if not password:
+        st.warning(
+            "No **APP_PASSWORD** in Streamlit secrets — access gate skipped "
+            "(local / dev mode). Add the secret before hosting this app."
+        )
+        return
+    if st.session_state.get("authenticated"):
+        return
+    st.title("Osprey Rate-Override Monitor")
+    st.caption("Demo access is password-protected.")
+    entered = st.text_input("Password", type="password", key="login_password")
+    if st.button("Enter") or entered:
+        if entered == password:
+            st.session_state.authenticated = True
+            st.rerun()
+        elif entered:
+            st.error("Incorrect password.")
+    st.stop()
+
+
+def ensure_data(force: bool = False) -> None:
+    if force or not OVERRIDES.exists():
+        generate_data.generate(out_dir=ROOT)
+        flag_exceptions.run(
+            source_path=OVERRIDES,
+            rules_path=RULES,
+            lead_path=LEAD,
+            excel_path=EXCEL,
+            log_dir=ROOT / "logs",
+        )
+        return
+    if not LEAD.exists():
+        flag_exceptions.run(
+            source_path=OVERRIDES,
+            rules_path=RULES,
+            lead_path=LEAD,
+            excel_path=EXCEL,
+            log_dir=ROOT / "logs",
+        )
+
+
+def load_csv(path: Path) -> pd.DataFrame:
+    return pd.read_csv(path)
+
+
+def load_rules() -> dict:
+    return flag_exceptions.load_rules(RULES)
+
+
+def money(series: pd.Series) -> pd.Series:
+    return pd.to_numeric(series, errors="coerce")
+
+
+def key_available() -> tuple[bool, str | None, str]:
+    """Return (available, key_or_none, source). Prefer st.secrets for hosted use."""
+    secret_key = _secret("XAI_API_KEY")
+    if secret_key:
+        return True, secret_key, "secrets"
+    env_key = os.environ.get("XAI_API_KEY") or ""
+    if env_key.strip():
+        return True, env_key.strip(), "env"
+    return False, None, "none"
+
+
+def default_llm_is_mock() -> bool:
+    # Hosted default is mock unless the key is in st.secrets (not merely env).
+    return _secret("XAI_API_KEY") is None
+
+
+def run_llm(mode: str) -> str:
+    available, key, source = key_available()
+    api_key = key if (mode == "real" and available) else None
+    if mode == "real" and not available:
+        mode = "mock"
+        message_prefix = "No XAI_API_KEY available; ran mock instead. "
+    else:
+        message_prefix = ""
+        if mode == "real" and source == "env" and _secret("XAI_API_KEY") is None:
+            message_prefix = "Using XAI_API_KEY from the local environment. "
+    result = llm_rank.run(
+        lead_path=LEAD,
+        mode=mode,
+        model=_secret("XAI_MODEL") or os.environ.get("XAI_MODEL") or llm_rank.DEFAULT_MODEL,
+        api_key=api_key,
+        log_dir=ROOT / "logs",
+        root=ROOT,
+    )
+    if result.get("skipped_reason"):
+        return message_prefix + result["skipped_reason"]
+    return (
+        message_prefix
+        + f"LLM step finished (mode={result['mode']}, items={result['applied']})."
+    )
+
+
+def render() -> None:
+    require_password()
+    ensure_data()
+
+    st.title("Osprey Rate-Override Monitor")
+    st.caption(
+        "Hospitality internal-audit prototype — **synthetic data only**. "
+        "Flagged exceptions from a transparent rules pipeline, with an optional LLM ranking step."
+    )
+
+    overrides = load_csv(OVERRIDES)
+    lead = load_csv(LEAD)
+    rules = load_rules()
+
+    for col in ("original_rate", "override_rate", "variance_amount", "variance_pct", "risk_score"):
+        if col in lead.columns:
+            lead[col] = money(lead[col])
+    for col in ("original_rate", "override_rate", "variance_pct"):
+        if col in overrides.columns:
+            overrides[col] = money(overrides[col])
+
+    # Sidebar
+    with st.sidebar:
+        st.header("Pipeline")
+        if st.button("Regenerate synthetic data", help="Rebuild rate_overrides.csv and re-run the rules."):
+            ensure_data(force=True)
+            st.session_state.pop("llm_status", None)
+            st.success("Data regenerated and exceptions re-flagged.")
+            st.rerun()
+
+        st.subheader("Optional LLM ranking")
+        has_secret_key = _secret("XAI_API_KEY") is not None
+        has_any_key, _, key_source = key_available()
+        mock_default = default_llm_is_mock()
+        st.caption(
+            "Hosted runs default to **mock** unless `XAI_API_KEY` is in Streamlit secrets. "
+            "A Microsoft shop would typically call Azure OpenAI or Copilot Studio inside the tenant instead."
+        )
+        options = ["Mock (deterministic demo notes)", "Real Grok API", "Skip / clear not applied"]
+        # "Skip" here just does nothing new; real/mock write columns.
+        default_index = 0 if mock_default else 0
+        if has_secret_key:
+            default_index = 1
+        choice = st.radio("LLM mode", options, index=default_index if has_secret_key else 0)
+        if choice.startswith("Real") and not has_any_key:
+            st.info("No API key found in secrets or the environment. The run will fall back to mock.")
+        elif choice.startswith("Real") and key_source == "env" and not has_secret_key:
+            st.info("Key found in the local environment; hosted deploys need it in st.secrets.")
+        if st.button("Run LLM step"):
+            if choice.startswith("Skip"):
+                st.session_state["llm_status"] = "LLM step not run."
+            else:
+                mode = "real" if choice.startswith("Real") else "mock"
+                with st.spinner("Running LLM step…"):
+                    st.session_state["llm_status"] = run_llm(mode)
+                st.rerun()
+        if st.session_state.get("llm_status"):
+            st.write(st.session_state["llm_status"])
+
+        st.divider()
+        st.caption(f"Folder: `{ROOT}`")
+
+    # Population summary
+    stamps = pd.to_datetime(overrides["timestamp"])
+    n_high = int((lead["risk_tier"] == "High").sum()) if "risk_tier" in lead.columns else 0
+    n_med = int((lead["risk_tier"] == "Medium").sum()) if "risk_tier" in lead.columns else 0
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Population", f"{len(overrides):,}")
+    c2.metric("Exceptions", f"{len(lead):,}")
+    c3.metric("High / Medium", f"{n_high} / {n_med}")
+    c4.metric("Properties", overrides["property_id"].nunique())
+    c5.metric("Users", overrides["user_id"].nunique())
+    st.caption(
+        f"Period {stamps.min().date()} through {stamps.max().date()}  ·  "
+        f"Score cutoff {rules['score_threshold']}  ·  "
+        f"High tier at {rules.get('high_tier_threshold', 11)}+"
+    )
+
+    # Rules-fired chart
+    st.subheader("Rules fired")
+    counts = {}
+    for rule in rules["rules"]:
+        rid = rule["id"]
+        counts[f"{rid}"] = int(lead["rules_fired"].fillna("").str.contains(rid, regex=False).sum())
+    chart_df = pd.DataFrame(
+        {
+            "rule": [r["id"] for r in rules["rules"]],
+            "name": [r["name"] for r in rules["rules"]],
+            "exceptions": [counts[r["id"]] for r in rules["rules"]],
+            "points": [r["points"] for r in rules["rules"]],
+        }
+    )
+    left, right = st.columns((2, 1))
+    with left:
+        st.bar_chart(chart_df.set_index("rule")["exceptions"])
+    with right:
+        st.dataframe(
+            chart_df.rename(columns={"rule": "Rule ID", "name": "Rule", "exceptions": "Count", "points": "Points"}),
+            hide_index=True,
+            use_container_width=True,
+        )
+
+    # Filters + table
+    st.subheader("Ranked exceptions")
+    f1, f2, f3, f4 = st.columns(4)
+    properties = ["All"] + sorted(lead["property_id"].dropna().unique().tolist())
+    users = ["All"] + sorted(lead["user_id"].dropna().unique().tolist())
+    tiers = ["All"] + sorted(lead["risk_tier"].dropna().unique().tolist())
+    shifts = ["All"] + sorted(lead["shift"].dropna().unique().tolist())
+    sel_prop = f1.selectbox("Property", properties)
+    sel_user = f2.selectbox("User", users)
+    sel_tier = f3.selectbox("Risk tier", tiers)
+    sel_shift = f4.selectbox("Shift", shifts)
+
+    filtered = lead.copy()
+    if sel_prop != "All":
+        filtered = filtered[filtered["property_id"] == sel_prop]
+    if sel_user != "All":
+        filtered = filtered[filtered["user_id"] == sel_user]
+    if sel_tier != "All":
+        filtered = filtered[filtered["risk_tier"] == sel_tier]
+    if sel_shift != "All":
+        filtered = filtered[filtered["shift"] == sel_shift]
+
+    display_cols = [
+        c
+        for c in [
+            "rank",
+            "override_id",
+            "property_id",
+            "user_id",
+            "timestamp",
+            "original_rate",
+            "override_rate",
+            "variance_amount",
+            "variance_pct",
+            "shift",
+            "rules_fired",
+            "risk_score",
+            "risk_tier",
+            "llm_rank",
+            "llm_note",
+            "suggested_action",
+        ]
+        if c in filtered.columns
+    ]
+    st.dataframe(
+        filtered[display_cols],
+        hide_index=True,
+        use_container_width=True,
+        height=360,
+    )
+
+    dl1, dl2 = st.columns(2)
+    with dl1:
+        st.download_button(
+            "Download lead_sheet.csv",
+            data=LEAD.read_bytes() if LEAD.exists() else b"",
+            file_name="lead_sheet.csv",
+            mime="text/csv",
+        )
+    with dl2:
+        if EXCEL.exists():
+            st.download_button(
+                "Download lead_sheet.xlsx",
+                data=EXCEL.read_bytes(),
+                file_name="lead_sheet.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        else:
+            st.caption("Excel workpaper not available (openpyxl was not installed when the lead sheet was built).")
+
+    # Drill-down
+    st.subheader("Exception drill-down")
+    if filtered.empty:
+        st.info("No exceptions match the current filters.")
+        return
+
+    ids = filtered["override_id"].tolist()
+    selected = st.selectbox("Select an override", ids)
+    row = filtered[filtered["override_id"] == selected].iloc[0]
+    src = overrides[overrides["override_id"] == selected]
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Risk score", int(row["risk_score"]) if pd.notna(row["risk_score"]) else "—")
+    k2.metric("Risk tier", str(row["risk_tier"]))
+    k3.metric("Original rate", f"${float(row['original_rate']):,.2f}")
+    k4.metric("Override rate", f"${float(row['override_rate']):,.2f}")
+
+    d1, d2 = st.columns(2)
+    with d1:
+        st.markdown("**Transaction**")
+        st.write(
+            {
+                "override_id": row["override_id"],
+                "property_id": row["property_id"],
+                "user_id": row["user_id"],
+                "timestamp": str(row["timestamp"]),
+                "shift": row["shift"],
+                "original_rate": float(row["original_rate"]),
+                "override_rate": float(row["override_rate"]),
+                "variance_amount": float(row["variance_amount"]),
+                "variance_pct": float(row["variance_pct"]),
+                "approval_recorded": row.get("approval_recorded", ""),
+                "user_overrides_last_7_days": int(row["user_overrides_last_7_days"])
+                if pd.notna(row.get("user_overrides_last_7_days"))
+                else "",
+            }
+        )
+        if not src.empty:
+            st.caption("Source row from rate_overrides.csv is shown above (joined on override_id).")
+    with d2:
+        st.markdown("**Rules fired**")
+        st.write(str(row.get("rules_fired") or "—"))
+        st.markdown("**Reasons**")
+        st.write(str(row.get("reasons") or "—"))
+        st.markdown("**Suggested action**")
+        st.write(str(row.get("suggested_action") or "—"))
+        st.markdown("**LLM note**")
+        note = row.get("llm_note")
+        if pd.isna(note) or str(note).strip() == "":
+            st.info("No LLM note yet. Use the sidebar to run the mock or real LLM step.")
+        else:
+            st.write(str(note))
+            llm_rank_val = row.get("llm_rank")
+            if pd.notna(llm_rank_val) and str(llm_rank_val).strip() != "":
+                st.caption(f"LLM rank: {int(llm_rank_val) if str(llm_rank_val).replace('.','',1).isdigit() else llm_rank_val}")
+
+
+if __name__ == "__main__":
+    render()
+else:
+    # Streamlit imports the app as a module
+    render()
