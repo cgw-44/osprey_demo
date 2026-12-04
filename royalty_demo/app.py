@@ -17,6 +17,7 @@ downloads, then secondary content (raw data tab, control tests, full detail fiel
 from __future__ import annotations
 
 import json
+import html
 import math
 import os
 import re
@@ -90,6 +91,16 @@ PAGE_CSS = """
 .legend span {padding: 0.05rem 0.55rem; border-radius: 4px; margin: 0 0.3rem; font-weight: 600;}
 .pill {display: inline-block; padding: 0.05rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
         font-weight: 600;}
+
+/* AI summary callout in the detail dialog (unscoped so it also applies there). */
+.ai-summary {background: rgba(232,185,35,0.08); border-left: 3px solid #E8B923;
+        border-radius: 0 6px 6px 0; padding: 0.75rem 1rem; margin: 0 0 1.05rem 0;}
+.ai-summary-label {font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em;
+        text-transform: uppercase; color: #E8B923; margin: 0 0 0.4rem 0;}
+.ai-summary-rank {font-weight: 500; letter-spacing: 0.02em; text-transform: none;
+        color: rgba(232,185,35,0.75);}
+.ai-summary-text {font-size: 0.95rem; line-height: 1.45; color: #F3F4F6; margin: 0;}
+.ai-summary-caption {font-size: 0.75rem; color: #9CA3AF; margin: 0.45rem 0 0 0;}
 /* Vega/Altair tooltips: keep the key label at the top of a multi-line value. */
 #vg-tooltip-element td.key,
 #vg-tooltip-element tr td:first-child {vertical-align: top;}
@@ -342,8 +353,60 @@ def selected_row_index(event) -> int | None:
     return None
 
 
+
+def ai_summary_display(note: object) -> tuple[str, bool] | None:
+    """Return (display_text, is_sample) for a stored AI note, or None if empty.
+
+    Canned mock notes are stored with a [DEMO] prefix. The prefix is stripped for
+    display only; CSV and XLSX outputs keep the tag. Live notes are shown as-is.
+    """
+    if note is None:
+        return None
+    try:
+        if pd.isna(note):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(note).strip()
+    if not text:
+        return None
+    is_sample = text.startswith("[DEMO]")
+    if is_sample:
+        text = text[len("[DEMO]"):].lstrip()
+        if not text:
+            return None
+    return text, is_sample
+
+
+def render_ai_summary(row: dict) -> None:
+    """Highlighted AI-note callout at the top of the detail window, or nothing."""
+    parsed = ai_summary_display(row.get("ai_note"))
+    if parsed is None:
+        return
+    text, is_sample = parsed
+    rank = row.get("ai_rank")
+    rank_html = ""
+    try:
+        if pd.notna(rank):
+            rank_html = f' <span class="ai-summary-rank">· rank {int(rank)}</span>'
+    except (TypeError, ValueError):
+        pass
+    caption = (
+        '<p class="ai-summary-caption">Sample note (live AI off)</p>' if is_sample else ""
+    )
+    st.markdown(
+        '<div class="ai-summary">'
+        f'<div class="ai-summary-label">AI summary{rank_html}</div>'
+        f'<p class="ai-summary-text">{html.escape(text).replace(chr(10), "<br>")}</p>'
+        f"{caption}"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
 @st.dialog("Exception detail", width="large", on_dismiss=_on_dismiss_detail)
 def show_detail(row: dict, config: dict) -> None:
+    render_ai_summary(row)
     tier = str(row.get("risk_tier", ""))
     fill = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(tier, "CCCCCC")
     fg = highlight_text(fill) if fill in {HIGHLIGHT_HIGH, HIGHLIGHT_MODERATE} else "000000"
@@ -398,12 +461,6 @@ def show_detail(row: dict, config: dict) -> None:
     st.dataframe(cmp_df.style.apply(fill_cells, axis=None), hide_index=True, width="stretch")
     st.markdown("**Suggested action**")
     st.markdown(md_safe(row.get("suggested_action") or "\u2014"))
-    note = row.get("ai_note")
-    st.markdown("**AI note**" + (f" \u00b7 rank {int(row['ai_rank'])}" if pd.notna(row.get("ai_rank")) else ""))
-    if isinstance(note, str) and note.strip():
-        st.markdown(md_safe(note))
-    else:
-        st.caption("No AI note yet. Choose a mode in the sidebar and run the audit agent.")
     with st.expander("All fields"):
         full = pd.DataFrame(
             [(k, "" if v is None or pd.isna(v) else str(v)) for k, v in row.items()],
