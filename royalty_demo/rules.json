@@ -1,0 +1,81 @@
+{
+  "score_threshold": 5,
+  "high_tier_threshold": 9,
+  "currency": "USD",
+  "rules": [
+    {
+      "id": "R01_REVENUE_MISMATCH_LARGE",
+      "name": "Reported vs CRS revenue mismatch (large)",
+      "description": "Franchisee-reported room revenue differs from central reservation system (CRS) room revenue by at least the large threshold, in either direction.",
+      "points": 5,
+      "severity": "high",
+      "group": "revenue_mismatch",
+      "highlight_fields": ["reported_revenue", "crs_revenue", "revenue_variance_amt", "revenue_variance_pct"],
+      "params": {"threshold_pct": 10}
+    },
+    {
+      "id": "R02_REVENUE_MISMATCH_MODERATE",
+      "name": "Reported vs CRS revenue mismatch (moderate)",
+      "description": "Reported room revenue differs from CRS room revenue by at least the moderate threshold. Does not stack with R01 (the higher-weight rule in the group wins).",
+      "points": 2,
+      "severity": "moderate",
+      "group": "revenue_mismatch",
+      "highlight_fields": ["reported_revenue", "crs_revenue", "revenue_variance_amt", "revenue_variance_pct"],
+      "params": {"threshold_pct": 5}
+    },
+    {
+      "id": "R03_ROYALTY_RATE_MISMATCH",
+      "name": "Royalty paid does not match contract",
+      "description": "Royalty paid differs from contract rate x reported revenue (after contractual exclusions and any ramp-up discount in effect for the period) by more than the tolerance.",
+      "points": 5,
+      "severity": "high",
+      "highlight_fields": ["royalty_paid", "expected_royalty", "royalty_variance_amt", "royalty_variance_pct", "royalty_rate_applied"],
+      "params": {"threshold_pct": 2, "min_abs_amount": 25}
+    },
+    {
+      "id": "R04_MISSING_SUBMISSION",
+      "name": "Missing franchisee submission",
+      "description": "No franchisee revenue / royalty submission received for a period that is past its due date, while the CRS shows room activity.",
+      "points": 9,
+      "severity": "high",
+      "highlight_fields": ["submission_date", "reported_revenue", "royalty_paid"],
+      "params": {"due_day_of_following_month": 15, "grace_days": 0}
+    },
+    {
+      "id": "R05_HISTORY_SPIKE_DROP",
+      "name": "Spike / drop vs property history",
+      "description": "Reported room revenue moved by at least the threshold versus the median of the property's own prior periods.",
+      "points": 5,
+      "severity": "high",
+      "highlight_fields": ["reported_revenue", "history_baseline_revenue", "history_change_pct"],
+      "params": {"threshold_pct": 40, "lookback_periods": 3, "min_history_periods": 2}
+    },
+    {
+      "id": "R06_LATE_SUBMISSION",
+      "name": "Late submission",
+      "description": "Submission received more than the allowed number of days after the due date.",
+      "points": 2,
+      "severity": "moderate",
+      "highlight_fields": ["submission_date", "days_late"],
+      "params": {"days_late_threshold": 5}
+    },
+    {
+      "id": "R07_MARKETING_FEE_MISMATCH",
+      "name": "Marketing fee does not match contract",
+      "description": "Marketing fee paid differs from contract marketing % x reported revenue (after exclusions) by more than the tolerance.",
+      "points": 3,
+      "severity": "moderate",
+      "highlight_fields": ["marketing_paid", "expected_marketing", "marketing_variance_pct"],
+      "params": {"threshold_pct": 2, "min_abs_amount": 10}
+    },
+    {
+      "id": "R08_NIGHTS_MISMATCH",
+      "name": "Reported vs CRS room-night mismatch",
+      "description": "Reported room nights differ from CRS room nights by at least the threshold.",
+      "points": 2,
+      "severity": "moderate",
+      "highlight_fields": ["reported_nights", "crs_nights", "nights_variance_pct"],
+      "params": {"threshold_pct": 10}
+    }
+  ]
+}
