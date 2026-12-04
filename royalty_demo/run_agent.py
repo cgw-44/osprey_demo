@@ -26,8 +26,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-HIGHLIGHT_HIGH = "E5A59D"       # light red: high-weight rule trigger
-HIGHLIGHT_MODERATE = "E3CC98"   # amber: moderate-weight rule trigger
+# Trigger-cell fills: deep crimson vs gold, distinct in hue and lightness for dark mode.
+# Text colour is chosen per fill for WCAG AA contrast (see highlight_text).
+HIGHLIGHT_HIGH = "B91C1C"
+HIGHLIGHT_MODERATE = "E8B923"
+HIGHLIGHT_HIGH_TEXT = "FFFFFF"
+HIGHLIGHT_MODERATE_TEXT = "000000"
+# Brighter red for "High" tier *text* on the dark table (the fill itself is too dark to use as text).
+TIER_HIGH = "F05252"
+TIER_MODERATE = HIGHLIGHT_MODERATE
 
 LEAD_FIELDS = [
     "rank", "item_id", "property_id", "period",
@@ -280,7 +287,7 @@ def evaluate_row(row, contract, history, config, rule_params, as_of) -> dict:
 
 
 def highlight_fields(rules_fired, config: dict) -> dict[str, str]:
-    """Map lead-sheet column -> hex fill for the rules that fired (red beats amber)."""
+    """Map lead-sheet column -> hex fill for the rules that fired (high-weight red beats gold)."""
     ids = {p for p in str(rules_fired or "").split("|") if p}
     fills: dict[str, str] = {}
     for rule in config["rules"]:
@@ -291,6 +298,20 @@ def highlight_fields(rules_fired, config: dict) -> dict[str, str]:
             if fills.get(field) != HIGHLIGHT_HIGH:
                 fills[field] = color
     return fills
+
+
+
+def highlight_text(hex_color: str) -> str:
+    """Foreground hex (no #) that meets WCAG AA against the given fill."""
+    return HIGHLIGHT_HIGH_TEXT if hex_color == HIGHLIGHT_HIGH else HIGHLIGHT_MODERATE_TEXT
+
+
+def highlight_css(hex_color: str) -> str:
+    """Inline CSS for a trigger cell: fill, contrasting text, and bold (honoured by st.dataframe)."""
+    return (
+        f"background-color: #{hex_color}; color: #{highlight_text(hex_color)}; font-weight: 600"
+    )
+
 
 
 def score_population(population, contracts, config, as_of) -> list[dict]:
@@ -432,8 +453,10 @@ def write_excel(flagged, config, path, meta) -> Path | None:
     for i, r in enumerate(flagged[:8]):
         for c, v in enumerate([r.get("rank"), r["item_id"], r["risk_tier"], r["risk_score"], r["reasons"]], 1):
             cell = ws.cell(row + 2 + i, c, v)
-            cell.font, cell.border, cell.alignment = f_body, border, wrap
-            cell.fill = Fill("solid", fgColor=HIGHLIGHT_HIGH if r["risk_tier"] == "High" else HIGHLIGHT_MODERATE)
+            hex_fill = HIGHLIGHT_HIGH if r["risk_tier"] == "High" else HIGHLIGHT_MODERATE
+            cell.font = Font(name="Calibri", size=10, color=highlight_text(hex_fill))
+            cell.border, cell.alignment = border, wrap
+            cell.fill = Fill("solid", fgColor=hex_fill)
     row = row + 2 + min(8, len(flagged)) + 1
     section(row, "6. Reviewer sign-off")
     for c, h in enumerate(["Role", "Name", "Date", "Conclusion / comments"], 1):
@@ -448,7 +471,7 @@ def write_excel(flagged, config, path, meta) -> Path | None:
     row += 8
     section(row, "7. Exception cell highlighting")
     text_block(row + 1, "On the Exceptions sheet only the cells that caused a rule to fire are highlighted. "
-                        "Light red = high-weight rule; amber = moderate-weight rule. Cells named by each rule "
+                        "Deep red = high-weight rule; gold = moderate-weight rule. Cells named by each rule "
                         "are listed in rules.json (highlight_fields).", 2)
     for c, w in zip("ABCDEF", (30, 52, 40, 12, 80, 14)):
         ws.column_dimensions[c].width = w
@@ -471,7 +494,9 @@ def write_excel(flagged, config, path, meta) -> Path | None:
             cell = ex.cell(r_i, c_i, None if v == "" else v)
             cell.font, cell.border, cell.alignment = f_body, border, wrap
             if field in trig:
-                cell.fill = Fill("solid", fgColor=trig[field])
+                hex_fill = trig[field]
+                cell.fill = Fill("solid", fgColor=hex_fill)
+                cell.font = Font(name="Calibri", size=10, bold=True, color=highlight_text(hex_fill))
             if field in MONEY_FIELDS and v != "":
                 cell.number_format = '"$"#,##0.00'
             if field == "royalty_rate_applied" and v != "":
@@ -485,8 +510,8 @@ def write_excel(flagged, config, path, meta) -> Path | None:
     ex.row_dimensions[1].height = 34
     lr = last + 2
     ex.cell(lr, 1, "Highlight legend (cells that triggered a rule)").font = f_sec
-    for i, (color, text) in enumerate([(HIGHLIGHT_HIGH, "Light red — high-weight rule trigger"),
-                                       (HIGHLIGHT_MODERATE, "Amber — moderate-weight rule trigger")]):
+    for i, (color, text) in enumerate([(HIGHLIGHT_HIGH, "Deep red — high-weight rule trigger"),
+                                       (HIGHLIGHT_MODERATE, "Gold — moderate-weight rule trigger")]):
         ex.cell(lr + 1 + i, 1).fill = Fill("solid", fgColor=color)
         ex.cell(lr + 1 + i, 1).border = border
         ex.cell(lr + 1 + i, 2, text).font = f_body

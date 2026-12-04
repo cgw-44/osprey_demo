@@ -30,7 +30,17 @@ if str(ROOT) not in sys.path:
 import flag_exceptions  # noqa: E402
 import generate_data  # noqa: E402
 import llm_rank  # noqa: E402
-from flag_exceptions import HIGHLIGHT_HIGH, HIGHLIGHT_MODERATE, highlight_fields  # noqa: E402
+from flag_exceptions import (  # noqa: E402
+    HIGHLIGHT_HIGH,
+    HIGHLIGHT_HIGH_TEXT,
+    HIGHLIGHT_MODERATE,
+    HIGHLIGHT_MODERATE_TEXT,
+    TIER_HIGH,
+    TIER_MODERATE,
+    highlight_css,
+    highlight_fields,
+    highlight_text,
+)
 
 OVERRIDES = ROOT / "rate_overrides.csv"
 LEAD = ROOT / "lead_sheet.csv"
@@ -52,18 +62,22 @@ st.set_page_config(page_title=APP_TITLE, page_icon="🏨", layout="wide")
 PAGE_CSS = """
 <style>
 .block-container {padding-top: 2.4rem; padding-bottom: 3rem; max-width: 1500px;}
-h1 {font-size: 1.75rem !important; font-weight: 600 !important; letter-spacing: -0.01em;}
-h2, h3 {font-size: 1.02rem !important; font-weight: 600 !important; letter-spacing: 0.02em;
-        text-transform: uppercase; opacity: 0.85;}
+/* Scope heading tweaks to the main page so they do not cover the dialog close button. */
+.block-container h1 {font-size: 1.75rem !important; font-weight: 600 !important; letter-spacing: -0.01em;}
+.block-container h2, .block-container h3 {font-size: 1.02rem !important; font-weight: 600 !important;
+        letter-spacing: 0.02em; text-transform: uppercase; opacity: 0.85;}
 [data-testid="stMetric"] {background: rgba(128,128,128,0.08); border: 1px solid rgba(128,128,128,0.22);
         border-radius: 8px; padding: 0.55rem 0.9rem;}
 [data-testid="stMetricLabel"] p {font-size: 0.72rem; opacity: 0.7; text-transform: uppercase;
         letter-spacing: 0.05em;}
 [data-testid="stMetricValue"] {font-size: 1.4rem;}
 .legend {font-size: 0.8rem; opacity: 0.85; margin: 0.15rem 0 0.6rem 0;}
-.legend span {color: #000; padding: 0.05rem 0.55rem; border-radius: 4px; margin: 0 0.3rem;}
+.legend span {padding: 0.05rem 0.55rem; border-radius: 4px; margin: 0 0.3rem; font-weight: 600;}
 .pill {display: inline-block; padding: 0.05rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
-        font-weight: 600; color: #000;}
+        font-weight: 600;}
+/* Vega/Altair tooltips: keep the key label at the top of a multi-line value. */
+#vg-tooltip-element td.key,
+#vg-tooltip-element tr td:first-child {vertical-align: top;}
 </style>
 """
 
@@ -246,21 +260,21 @@ def style_trigger_cells(df: pd.DataFrame) -> pd.DataFrame:
     for idx, row in df.iterrows():
         for field, hex_color in highlight_fields(row.get("rules_fired")).items():
             if field in styles.columns:
-                styles.at[idx, field] = f"background-color: #{hex_color}; color: #000000"
+                styles.at[idx, field] = highlight_css(hex_color)
     return styles
 
 
 def tier_style(value: object) -> str:
-    color = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(str(value))
+    color = {"High": TIER_HIGH, "Medium": TIER_MODERATE}.get(str(value))
     return f"color: #{color}; font-weight: 600" if color else ""
 
 
 def legend_html() -> str:
     return (
         '<div class="legend">Highlighted cells triggered a rule: '
-        f'<span style="background:#{HIGHLIGHT_HIGH}">high weight</span>'
-        f'<span style="background:#{HIGHLIGHT_MODERATE}">moderate weight</span>'
-        "&nbsp;·&nbsp; select a row to open its detail</div>"
+        f'<span style="background:#{HIGHLIGHT_HIGH};color:#{HIGHLIGHT_HIGH_TEXT}">high weight</span>'
+        f'<span style="background:#{HIGHLIGHT_MODERATE};color:#{HIGHLIGHT_MODERATE_TEXT}">moderate weight</span>'
+        "&nbsp;·&nbsp; click a cell to open its detail</div>"
     )
 
 
@@ -310,13 +324,33 @@ def split_reasons(reasons: object, n: int) -> list[str]:
     return parts if len(parts) == n else [text]
 
 
-@st.dialog("Exception detail", width="large")
+
+def _on_dismiss_detail() -> None:
+    """Clear the lingering cell selection so the dialog stays closed after X, Esc, or a click outside."""
+    st.session_state["detail_dismissed"] = st.session_state.get("detail_current")
+    st.session_state["detail_nonce"] = int(st.session_state.get("detail_nonce") or 0) + 1
+
+
+def selected_row_index(event) -> int | None:
+    """Row position from a single-cell (or single-row) dataframe selection."""
+    sel = (event or {}).get("selection") or {}
+    cells = sel.get("cells") or []
+    if cells:
+        return int(cells[0][0])
+    rows = sel.get("rows") or []
+    if rows:
+        return int(rows[0])
+    return None
+
+
+@st.dialog("Exception detail", width="large", on_dismiss=_on_dismiss_detail)
 def show_detail(row: dict, rules: dict) -> None:
     tier = str(row.get("risk_tier", ""))
     fill = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(tier, "CCCCCC")
+    fg = highlight_text(fill) if fill in {HIGHLIGHT_HIGH, HIGHLIGHT_MODERATE} else "000000"
     st.markdown(f"#### {row['override_id']} · Property {row['property_id']} · User {row['user_id']}")
     st.markdown(
-        f'<span class="pill" style="background:#{fill}">{tier} risk · score {int(row["risk_score"])}</span>'
+        f'<span class="pill" style="background:#{fill};color:#{fg}">{tier} risk · score {int(row["risk_score"])}</span>'
         f"&nbsp; posted {str(row['timestamp']).replace('T', ' ')} · {row['shift']} shift",
         unsafe_allow_html=True,
     )
@@ -353,7 +387,7 @@ def show_detail(row: dict, rules: dict) -> None:
         out = pd.DataFrame("", index=df.index, columns=df.columns)
         for i, field in df["field"].items():
             if field in fields:
-                out.at[i, "Value"] = f"background-color: #{fields[field]}; color: #000000"
+                out.at[i, "Value"] = highlight_css(fields[field])
         return out
 
     st.markdown("**Rule inputs** (shaded values triggered a rule)")
@@ -540,7 +574,8 @@ def render_exceptions_tab(lead: pd.DataFrame, rules: dict) -> None:
             .map(tier_style, subset=["risk_tier"])
             .format(formatters)
         )
-        table_key = "ex_table_" + "|".join([sel_prop, sel_user, sel_tier, sel_shift, str(LEAD.stat().st_mtime_ns)])
+        nonce = int(st.session_state.get("detail_nonce") or 0)
+        table_key = "ex_table_" + "|".join([sel_prop, sel_user, sel_tier, sel_shift, str(LEAD.stat().st_mtime_ns), str(nonce)])
         event = st.dataframe(
             styled,
             hide_index=True,
@@ -549,13 +584,13 @@ def render_exceptions_tab(lead: pd.DataFrame, rules: dict) -> None:
             column_order=cols,
             column_config={c: st.column_config.Column(label, width=w) for c, label, w in TABLE_COLUMNS if c in view.columns},
             on_select="rerun",
-            selection_mode="single-row",
+            selection_mode="single-cell",
             key=table_key,
         )
         st.markdown(legend_html(), unsafe_allow_html=True)
 
-        rows = list((event or {}).get("selection", {}).get("rows", []))
-        selected_id = str(filtered.iloc[rows[0]]["override_id"]) if rows else None
+        idx = selected_row_index(event)
+        selected_id = str(filtered.iloc[idx]["override_id"]) if idx is not None else None
 
         b1, b2, b3 = st.columns([1.3, 1.3, 4])
         b1.download_button("Lead sheet (CSV)", data=LEAD.read_bytes(), file_name="lead_sheet.csv", mime="text/csv")
@@ -569,13 +604,16 @@ def render_exceptions_tab(lead: pd.DataFrame, rules: dict) -> None:
         reopen = False
         if selected_id:
             reopen = b3.button(f"Open detail for {selected_id}", key="open_detail")
-        # A dialog stays open across reruns only if re-called, so open it once per new
-        # selection; the button re-opens it after it has been dismissed.
-        if not selected_id:
-            st.session_state.pop("detail_opened", None)
-        elif reopen or st.session_state.get("detail_opened") != (table_key, selected_id):
-            st.session_state["detail_opened"] = (table_key, selected_id)
-            show_detail(filtered.iloc[rows[0]].to_dict(), rules)
+        current = (table_key, selected_id) if selected_id else None
+        # Call the dialog on every run while this cell is the active, non-dismissed
+        # selection; otherwise Streamlit would remount it after a download-button rerun.
+        # on_dismiss records detail_dismissed and rotates the table key so the cell
+        # highlight clears and the X (or Esc / click-outside) leaves the dialog closed.
+        if selected_id and reopen:
+            st.session_state["detail_dismissed"] = None
+        if current and st.session_state.get("detail_dismissed") != current:
+            st.session_state["detail_current"] = current
+            show_detail(filtered.iloc[idx].to_dict(), rules)
 
     with st.expander("Control tests and thresholds"):
         fired = lead["rules_fired"].fillna("")

@@ -42,9 +42,15 @@ LEAD_FIELDS = [
 
 
 # Cell-highlight colors for rule-triggering fields (shared with the Streamlit app).
-# Light red = high-weight rule; amber = moderate variance.
-HIGHLIGHT_HIGH = "E5A59D"
-HIGHLIGHT_MODERATE = "E3CC98"
+# Trigger-cell fills: deep crimson vs gold, distinct in hue and lightness for dark mode.
+# Text colour is chosen per fill for WCAG AA contrast (see highlight_text).
+HIGHLIGHT_HIGH = "B91C1C"
+HIGHLIGHT_MODERATE = "E8B923"
+HIGHLIGHT_HIGH_TEXT = "FFFFFF"
+HIGHLIGHT_MODERATE_TEXT = "000000"
+# Brighter red for "High" tier *text* on the dark table (the fill itself is too dark to use as text).
+TIER_HIGH = "F05252"
+TIER_MODERATE = HIGHLIGHT_MODERATE
 
 
 def highlight_fields(rules_fired: str | None) -> dict[str, str]:
@@ -65,6 +71,20 @@ def highlight_fields(rules_fired: str | None) -> dict[str, str]:
     if "R05_ELEVATED_USER_VOLUME" in ids:
         fills["user_overrides_last_7_days"] = HIGHLIGHT_HIGH
     return fills
+
+
+
+def highlight_text(hex_color: str) -> str:
+    """Foreground hex (no #) that meets WCAG AA against the given fill."""
+    return HIGHLIGHT_HIGH_TEXT if hex_color == HIGHLIGHT_HIGH else HIGHLIGHT_MODERATE_TEXT
+
+
+def highlight_css(hex_color: str) -> str:
+    """Inline CSS for a trigger cell: fill, contrasting text, and bold (honoured by st.dataframe)."""
+    return (
+        f"background-color: #{hex_color}; color: #{highlight_text(hex_color)}; font-weight: 600"
+    )
+
 
 
 def load_rules(path: Path) -> dict:
@@ -326,8 +346,8 @@ def write_excel(
     font_body = ox["Font"](name="Calibri", size=10)
     font_bold = ox["Font"](name="Calibri", size=10, bold=True)
     fill_header = ox["PatternFill"]("solid", fgColor="1B4F72")
-    fill_high = ox["PatternFill"]("solid", fgColor="E5A59D")
-    fill_med = ox["PatternFill"]("solid", fgColor="E3CC98")
+    fill_high = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_HIGH)
+    fill_med = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_MODERATE)
     fill_label = ox["PatternFill"]("solid", fgColor="D6EAF8")
     thin = ox["Border"](
         left=ox["Side"](style="thin", color="BFBFBF"),
@@ -482,8 +502,10 @@ def write_excel(
             cell.alignment = wrap
             if row["risk_tier"] == "High":
                 cell.fill = fill_high
+                cell.font = ox["Font"](name="Calibri", size=10, color=HIGHLIGHT_HIGH_TEXT)
             elif row["risk_tier"] == "Medium":
                 cell.fill = fill_med
+                cell.font = ox["Font"](name="Calibri", size=10, color=HIGHLIGHT_MODERATE_TEXT)
     sign_row = sample_row + 2 + len(samples) + 2
     ws.cell(sign_row, 1, "6. Reviewer sign-off").font = font_section
     sign_headers = ["Role", "Name", "Date", "Conclusion / comments"]
@@ -513,20 +535,20 @@ def write_excel(
         legend_ct + 1,
         1,
         "On the Exceptions sheet, only the cells that caused a rule to fire are highlighted "
-        "(not the entire row). Light red marks high-weight triggers: after-hours (timestamp and shift), "
+        "(not the entire row). Deep red marks high-weight triggers: after-hours (timestamp and shift), "
         "large variance (dollar and percent variance), missing approval (approval_recorded), and "
-        "elevated 7-day volume (user_overrides_last_7_days). Amber marks a moderate variance trigger "
+        "elevated 7-day volume (user_overrides_last_7_days). Gold marks a moderate variance trigger "
         "on the dollar and percent variance cells. Section 5 above still uses row shading for risk tier "
         "(High / Medium) on the sample explanations.",
     ).alignment = wrap
     swatch_high = ws.cell(legend_ct + 4, 1, "")
     swatch_high.fill = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_HIGH)
     swatch_high.border = thin
-    ws.cell(legend_ct + 4, 2, "Light red — high-weight rule trigger").font = font_body
+    ws.cell(legend_ct + 4, 2, "Deep red — high-weight rule trigger").font = font_body
     swatch_mod = ws.cell(legend_ct + 5, 1, "")
     swatch_mod.fill = ox["PatternFill"]("solid", fgColor=HIGHLIGHT_MODERATE)
     swatch_mod.border = thin
-    ws.cell(legend_ct + 5, 2, "Amber — moderate variance trigger").font = font_body
+    ws.cell(legend_ct + 5, 2, "Gold — moderate-weight rule trigger").font = font_body
 
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 48
@@ -579,6 +601,9 @@ def write_excel(
             hex_fill = triggered.get(field)
             if hex_fill:
                 cell.fill = trigger_fills["mod"] if hex_fill == HIGHLIGHT_MODERATE else trigger_fills["high"]
+                cell.font = ox["Font"](
+                    name="Calibri", size=10, bold=True, color=highlight_text(hex_fill)
+                )
             if field in {"original_rate", "override_rate", "variance_amount"} and isinstance(value, float):
                 cell.number_format = '"$"#,##0.00'
             if field == "variance_pct" and isinstance(value, float):
@@ -589,10 +614,10 @@ def write_excel(
     ex.cell(legend_row, 1, "Highlight legend (cells that triggered a rule)").font = font_section
     ex.merge_cells(start_row=legend_row, start_column=1, end_row=legend_row, end_column=6)
     legend_items = [
-        (HIGHLIGHT_HIGH, "Light red — high-weight trigger: after-hours (timestamp, shift); "
+        (HIGHLIGHT_HIGH, "Deep red — high-weight trigger: after-hours (timestamp, shift); "
          "large variance (variance amount and %); missing approval (approval_recorded); "
          "elevated 7-day volume (user_overrides_last_7_days)."),
-        (HIGHLIGHT_MODERATE, "Amber — moderate variance trigger (variance amount and %)."),
+        (HIGHLIGHT_MODERATE, "Gold — moderate variance trigger (variance amount and %)."),
     ]
     for i, (hex_color, caption) in enumerate(legend_items):
         swatch = ex.cell(legend_row + 1 + i, 1, "")
@@ -737,10 +762,10 @@ def write_control_test_markdown(
         "On the Exceptions sheet of the Excel workpaper, only the cells that caused a rule "
         "to fire are highlighted (not the entire row):",
         "",
-        "- Light red — high-weight trigger: after-hours (timestamp, shift); large variance "
+        "- Deep red — high-weight trigger: after-hours (timestamp, shift); large variance "
         "($ and %); missing approval (`approval_recorded`); elevated 7-day volume "
         "(`user_overrides_last_7_days`).",
-        "- Amber — moderate variance trigger ($ and % variance).",
+        "- Gold — moderate variance trigger ($ and % variance).",
         "",
     ]
     path.write_text("\n".join(lines), encoding="utf-8")

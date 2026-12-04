@@ -71,7 +71,7 @@ streamlit run royalty_demo/app.py
 ```
 
 The app has a **Run audit agent** button (period scope and AI ranking mode in the sidebar), ranked exceptions with
-trigger-cell highlighting (light red = high-weight rule, amber = moderate; black text), a drill-down, a
+trigger-cell highlighting (deep red = high-weight rule, gold = moderate; contrasting text), a drill-down, a
 **Raw data** tab (merged view with an `on_lead_sheet` marker, plus each source extract), and downloads. Set
 `APP_PASSWORD` in Streamlit secrets to enable the password gate; without it the gate is skipped with a note.
 
