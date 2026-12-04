@@ -1,2 +1,11 @@
+# Streamlit reads this file from the directory where `streamlit run` is started
+# (the repository root, including on Community Cloud), so it themes both apps.
 [client]
 toolbarMode = "viewer"
+
+[theme]
+base = "dark"
+primaryColor = "#7C9CC4"
+backgroundColor = "#0E1217"
+secondaryBackgroundColor = "#161B22"
+textColor = "#E1E6EC"

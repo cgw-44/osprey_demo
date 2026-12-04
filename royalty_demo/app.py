@@ -5,18 +5,25 @@ Run from the repository root:   streamlit run royalty_demo/app.py
 or from this folder:            streamlit run app.py
 
 The "audit agent" is a re-runnable routine: pull the data, apply the control tests, optionally
-call an LLM for ranking/summary, produce a lead sheet, hand it to a reviewer. It can be run on
+call an AI model for ranking/summary, produce a lead sheet, hand it to a reviewer. It can be run on
 demand here or scheduled (for example monthly) with run_agent.py --period YYYY-MM.
 All paths are relative to this file so the app works locally and on Streamlit Community Cloud.
+
+Layout (kept identical to the rate-override app): title and one-line description, compact
+metrics, rules-fired chart, ranked exceptions table (click a row for the detail dialog),
+downloads, then secondary content (raw data tab, control tests, full detail fields, AI note).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import sys
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -39,7 +46,36 @@ FILES = {
     "Contract master": ROOT / "contract_master.csv",
 }
 
-st.set_page_config(page_title="Royalty Exception Audit Agent", page_icon="🏨", layout="wide")
+APP_TITLE = "Royalty Exception Monitor"
+APP_BLURB = (
+    "An audit agent that compares franchisee-reported revenue and royalty with the central "
+    "reservation system (CRS) and the contract master, ranks the exceptions, and prepares a "
+    "lead sheet for reviewer follow-up."
+)
+SCOPE_NOTE = "Synthetic data only \u2014 no client data."
+ACCENT = "#7C9CC4"
+MODES = {"Demo notes (no AI call)": "mock", "Live AI model": "real", "Off": "off"}
+
+st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide")
+
+# Shared look (the rate-override app carries the same block so each app stands alone).
+PAGE_CSS = """
+<style>
+.block-container {padding-top: 2.4rem; padding-bottom: 3rem; max-width: 1500px;}
+h1 {font-size: 1.75rem !important; font-weight: 600 !important; letter-spacing: -0.01em;}
+h2, h3 {font-size: 1.02rem !important; font-weight: 600 !important; letter-spacing: 0.02em;
+        text-transform: uppercase; opacity: 0.85;}
+[data-testid="stMetric"] {background: rgba(128,128,128,0.08); border: 1px solid rgba(128,128,128,0.22);
+        border-radius: 8px; padding: 0.55rem 0.9rem;}
+[data-testid="stMetricLabel"] p {font-size: 0.72rem; opacity: 0.7; text-transform: uppercase;
+        letter-spacing: 0.05em;}
+[data-testid="stMetricValue"] {font-size: 1.4rem;}
+.legend {font-size: 0.8rem; opacity: 0.85; margin: 0.15rem 0 0.6rem 0;}
+.legend span {color: #000; padding: 0.05rem 0.55rem; border-radius: 4px; margin: 0 0.3rem;}
+.pill {display: inline-block; padding: 0.05rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
+        font-weight: 600; color: #000;}
+</style>
+"""
 
 
 def _secret(name: str) -> str | None:
@@ -54,12 +90,14 @@ def _secret(name: str) -> str | None:
 def require_password() -> None:
     password = _secret("APP_PASSWORD")
     if not password:
-        st.warning("No **APP_PASSWORD** in Streamlit secrets — access gate skipped (local / dev mode). "
-                   "Add the secret before hosting this app.")
+        st.warning(
+            "No **APP_PASSWORD** in Streamlit secrets \u2014 access gate skipped "
+            "(local / dev mode). Add the secret before hosting this app."
+        )
         return
     if st.session_state.get("authenticated"):
         return
-    st.title("Royalty Exception Audit Agent")
+    st.title(APP_TITLE)
     st.caption("Demo access is password-protected.")
     entered = st.text_input("Password", type="password", key="login_password")
     if st.button("Enter") or entered:
@@ -89,23 +127,103 @@ def key_available() -> tuple[bool, str | None, str]:
     return False, None, "none"
 
 
-def run_agent_now(period: str | None, llm_choice: str) -> str:
+def model_name() -> str:
+    return _secret("XAI_MODEL") or os.environ.get("XAI_MODEL") or llm_rank.DEFAULT_MODEL
+
+
+def run_agent_now(period: str | None, choice: str) -> str:
+    """Run the agent. Never raises; returns a one-line status."""
     available, key, _ = key_available()
     prefix = ""
-    mode = {"Mock (deterministic demo notes)": "mock", "Real Grok API": "real", "Off (rules only)": "off"}[llm_choice]
+    mode = MODES[choice]
     if mode == "real" and not available:
-        mode, prefix = "mock", "No XAI_API_KEY available; ran mock instead. "
-    res = run_agent.run(data_dir=ROOT, period=period, llm=mode, api_key=key if mode == "real" else None,
-                        model=_secret("XAI_MODEL") or os.environ.get("XAI_MODEL"))
+        mode, prefix = "mock", "No AI key available, so demo notes were used. "
+    try:
+        res = run_agent.run(
+            data_dir=ROOT,
+            period=period,
+            llm=mode,
+            api_key=key if mode == "real" else None,
+            model=_secret("XAI_MODEL") or os.environ.get("XAI_MODEL"),
+        )
+    except Exception as exc:  # keep the app usable whatever happens
+        return "Agent run failed; previous results kept."
     m, llm = res["meta"], res["llm"]
-    text = (f"{prefix}Agent run complete: {m['in_scope']} property-periods tested"
-            f"{' for ' + period if period else ''}, {len(res['flagged'])} exceptions.")
+    text = (
+        f"{prefix}Agent run complete: {m['in_scope']} property-periods tested"
+        f"{' for ' + period if period else ''}, {len(res['flagged'])} exceptions."
+    )
     if llm:
-        text += " LLM: " + (llm.get("skipped_reason") or f"{llm['mode']} ({llm['applied']} items).")
+        if llm.get("skipped_reason"):
+            text += " AI step skipped (live model unavailable); notes left blank."
+        else:
+            text += f" AI notes added ({'live' if llm.get('mode') == 'real' else 'demo'}, {llm['applied']} items)."
     return text
 
 
+# ---------------------------------------------------------------------------
+# Table styling and detail
+# ---------------------------------------------------------------------------
+TABLE_COLUMNS = [  # (field, header, pixel width)
+    ("rank", "#", 36),
+    ("property_id", "Property", 72),
+    ("period", "Period", 70),
+    ("reported_revenue", "Reported", 76),
+    ("crs_revenue", "CRS", 76),
+    ("revenue_variance_pct", "Rev \u0394%", 58),
+    ("nights_variance_pct", "Nights \u0394%", 68),
+    ("royalty_variance_pct", "Royalty \u0394%", 76),
+    ("marketing_variance_pct", "Mktg \u0394%", 64),
+    ("history_change_pct", "Hist \u0394%", 64),
+    ("submission_date", "Submitted", 88),
+    ("days_late", "Days late", 66),
+    ("est_royalty_exposure", "Exposure", 74),
+    ("risk_score", "Score", 54),
+    ("risk_tier", "Tier", 64),
+    ("rules", "Rules", 130),
+]
+PCT_COLS = ["revenue_variance_pct", "nights_variance_pct", "royalty_variance_pct", "marketing_variance_pct", "history_change_pct"]
+FORMATS = {
+    "rank": "{:.0f}",
+    "reported_revenue": "${:,.0f}",
+    "crs_revenue": "${:,.0f}",
+    "est_royalty_exposure": "${:,.0f}",
+    "days_late": "{:.0f}",
+    "risk_score": "{:.0f}",
+    **{c: "{:+.1f}%" for c in PCT_COLS},
+}
+
+
+def md_safe(text: object) -> str:
+    """Escape dollar signs so markdown does not treat amounts as LaTeX math."""
+    return str(text if text is not None else "").replace("$", "\\$")
+
+
+def prepare_table(view: pd.DataFrame, formats: dict, text_cols: tuple = ()) -> tuple[pd.DataFrame, dict]:
+    """Return (view, formatters) with missing values shown as an em dash.
+
+    Streamlit renders null cells as "None" even when a Styler supplies a display string, so
+    nulls are swapped for inf (numbers) or "" (text) and the formatter prints the dash.
+    """
+    view = view.copy()
+    formatters: dict = {}
+    for col, fmt in formats.items():
+        if col in view.columns:
+            view[col] = pd.to_numeric(view[col], errors="coerce").fillna(float("inf"))
+            formatters[col] = (lambda f: lambda v: "\u2014" if not math.isfinite(v) else f.format(v))(fmt)
+    for col in text_cols:
+        if col in view.columns:
+            view[col] = view[col].fillna("").astype(str)
+            formatters[col] = lambda v: v or "\u2014"
+    return view, formatters
+
+
+def rule_codes(rules_fired: object) -> list[str]:
+    return [p for p in str(rules_fired or "").split("|") if p]
+
+
 def style_trigger_cells(df: pd.DataFrame, config: dict) -> pd.DataFrame:
+    """Style frame: rule-triggering cells filled, black text so they read in dark mode."""
     styles = pd.DataFrame("", index=df.index, columns=df.columns)
     for idx, row in df.iterrows():
         for field, color in highlight_fields(row.get("rules_fired"), config).items():
@@ -114,11 +232,152 @@ def style_trigger_cells(df: pd.DataFrame, config: dict) -> pd.DataFrame:
     return styles
 
 
+def tier_style(value: object) -> str:
+    color = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(str(value))
+    return f"color: #{color}; font-weight: 600" if color else ""
+
+
+def legend_html() -> str:
+    return (
+        '<div class="legend">Highlighted cells triggered a rule: '
+        f'<span style="background:#{HIGHLIGHT_HIGH}">high weight</span>'
+        f'<span style="background:#{HIGHLIGHT_MODERATE}">moderate weight</span>'
+        "&nbsp;·&nbsp; select a row to open its detail</div>"
+    )
+
+
+def rules_chart(rules: dict, lead: pd.DataFrame) -> alt.Chart:
+    """Horizontal bars, one single-line label per rule, sorted by rule ID (same in both apps)."""
+    fired = lead["rules_fired"].fillna("") if "rules_fired" in lead.columns else pd.Series(dtype=str)
+    rows = []
+    for rule in sorted(rules["rules"], key=lambda r: r["id"]):
+        n = int(fired.str.contains(rule["id"], regex=False).sum())
+        rows.append(
+            {
+                "label": f"{rule['id'].split('_')[0]} \u2013 {rule['name']} ({n})",
+                "rule_id": rule["id"],
+                "description": rule.get("description", ""),
+                "exceptions": n,
+            }
+        )
+    data = pd.DataFrame(rows)
+    return (
+        alt.Chart(data)
+        .mark_bar(color=ACCENT, cornerRadiusEnd=3, size=14)
+        .encode(
+            y=alt.Y(
+                "label:N",
+                sort=data["label"].tolist(),
+                title=None,
+                axis=alt.Axis(labelLimit=480, ticks=False, domain=False),
+            ),
+            x=alt.X(
+                "exceptions:Q",
+                title=None,
+                axis=alt.Axis(tickMinStep=1, grid=False, labels=False, ticks=False, domain=False),
+            ),
+            tooltip=[
+                alt.Tooltip("rule_id:N", title="Rule ID"),
+                alt.Tooltip("description:N", title="Description"),
+                alt.Tooltip("exceptions:Q", title="Exceptions"),
+            ],
+        )
+        .properties(height=26 * len(data) + 8)
+    )
+
+
+def split_reasons(reasons: object, n: int) -> list[str]:
+    text = str(reasons or "")
+    parts = re.split(r";\s+(?=[A-Z])", text)
+    return parts if len(parts) == n else [text]
+
+
+def _money(v: object) -> str:
+    return "\u2014" if v is None or pd.isna(v) else f"${float(v):,.2f}"
+
+
+def _pct(v: object) -> str:
+    return "\u2014" if v is None or pd.isna(v) else f"{float(v):+.1f}%"
+
+
+def _count(v: object) -> str:
+    return "\u2014" if v is None or pd.isna(v) else f"{float(v):,.0f}"
+
+
+@st.dialog("Exception detail", width="large")
+def show_detail(row: dict, config: dict) -> None:
+    tier = str(row.get("risk_tier", ""))
+    fill = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(tier, "CCCCCC")
+    submitted = row.get("submission_date")
+    submitted = "No submission received" if submitted is None or pd.isna(submitted) else f"submitted {submitted}"
+    st.markdown(f"#### {row['property_id']} \u00b7 {row['period']}")
+    st.markdown(
+        f'<span class="pill" style="background:#{fill}">{tier} risk \u00b7 score {int(row["risk_score"])}</span>'
+        f"&nbsp; {submitted}",
+        unsafe_allow_html=True,
+    )
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Est. royalty exposure", _money(row.get("est_royalty_exposure")))
+    m2.metric("Revenue vs CRS", _pct(row.get("revenue_variance_pct")))
+    m3.metric("Royalty vs contract", _pct(row.get("royalty_variance_pct")))
+    m4.metric("Revenue vs history", _pct(row.get("history_change_pct")))
+
+    codes = rule_codes(row.get("rules_fired"))
+    names = {r["id"]: r["name"] for r in config["rules"]}
+    reasons = split_reasons(row.get("reasons"), len(codes))
+    st.markdown("**Why it was flagged**")
+    if len(reasons) == len(codes):
+        for code, reason in zip(codes, reasons):
+            st.markdown(f"- **{code.split('_')[0]} \u00b7 {names.get(code, code)}** \u2014 {md_safe(reason)}")
+    else:
+        st.markdown(f"- {md_safe(row.get('reasons', ''))}")
+
+    g = row.get
+    spec = [
+        ("Room revenue (reported vs CRS)", (_money(g("reported_revenue")), "reported_revenue"), (_money(g("crs_revenue")), "crs_revenue"), (_pct(g("revenue_variance_pct")), "revenue_variance_pct")),
+        ("Room nights (reported vs CRS)", (_count(g("reported_nights")), "reported_nights"), (_count(g("crs_nights")), "crs_nights"), (_pct(g("nights_variance_pct")), "nights_variance_pct")),
+        ("Royalty (paid vs expected)", (_money(g("royalty_paid")), "royalty_paid"), (_money(g("expected_royalty")), "expected_royalty"), (_pct(g("royalty_variance_pct")), "royalty_variance_pct")),
+        ("Marketing fee (paid vs expected)", (_money(g("marketing_paid")), "marketing_paid"), (_money(g("expected_marketing")), "expected_marketing"), (_pct(g("marketing_variance_pct")), "marketing_variance_pct")),
+        ("Revenue (vs prior-period median)", (_money(g("reported_revenue")), "reported_revenue"), (_money(g("history_baseline_revenue")), "history_baseline_revenue"), (_pct(g("history_change_pct")), "history_change_pct")),
+        ("Submission (date / lateness)", (str(g("submission_date")) if pd.notna(g("submission_date")) else "None received", "submission_date"), ("\u2014" if pd.isna(g("days_late")) else f"{float(g('days_late')):,.0f} days late", "days_late"), ("\u2014", "")),
+    ]
+    cmp_df = pd.DataFrame(
+        [[label, *(cell[0] for cell in cells)] for label, *cells in spec],
+        columns=["Test", "Reported / paid", "Expected / CRS / baseline", "Variance"],
+    )
+    fills = highlight_fields(row.get("rules_fired"), config)
+
+    def fill_cells(df: pd.DataFrame) -> pd.DataFrame:
+        out = pd.DataFrame("", index=df.index, columns=df.columns)
+        for i, (_, *cells) in enumerate(spec):
+            for col, (_, field) in zip(df.columns[1:], cells):
+                if field in fills:
+                    out.at[i, col] = f"background-color: #{fills[field]}; color: #000000"
+        return out
+
+    st.markdown("**Rule inputs** (shaded values triggered a rule)")
+    st.dataframe(cmp_df.style.apply(fill_cells, axis=None), hide_index=True, width="stretch")
+    st.markdown("**Suggested action**")
+    st.markdown(md_safe(row.get("suggested_action") or "\u2014"))
+    note = row.get("ai_note")
+    st.markdown("**AI note**" + (f" \u00b7 rank {int(row['ai_rank'])}" if pd.notna(row.get("ai_rank")) else ""))
+    if isinstance(note, str) and note.strip():
+        st.markdown(md_safe(note))
+    else:
+        st.caption("No AI note yet. Choose a mode in the sidebar and run the audit agent.")
+    with st.expander("All fields"):
+        full = pd.DataFrame(
+            [(k, "" if v is None or pd.isna(v) else str(v)) for k, v in row.items()],
+            columns=["Field", "Value"],
+        )
+        st.dataframe(full, hide_index=True, width="stretch")
+
+
 def render_raw_data(lead: pd.DataFrame) -> None:
-    st.subheader("Raw extracts")
-    st.caption("The source files exactly as loaded (no scoring or flag columns). In the merged view, "
-               "`on_lead_sheet` marks property-periods that appear on the lead sheet; a blank reported "
-               "section means no submission was received.")
+    st.caption(
+        "The source files exactly as loaded, before scoring. In the merged view, on_lead_sheet marks "
+        "property-periods that were flagged; a blank reported section means no submission was received."
+    )
     dataset = st.selectbox("Dataset", ["Merged property-periods (reported + CRS)"] + list(FILES), key="raw_dataset")
     if dataset.startswith("Merged"):
         reported = pd.read_csv(FILES["Franchisee-reported revenue"])
@@ -130,11 +389,14 @@ def render_raw_data(lead: pd.DataFrame) -> None:
         df = pd.read_csv(FILES[dataset])
 
     c1, c2, c3 = st.columns(3)
-    search = c1.text_input("Search all columns", key="raw_search")
-    props = c2.multiselect("Property ID", sorted(df["property_id"].unique()), key="raw_props")
-    periods = c3.multiselect("Period", sorted(df["period"].unique()), key="raw_periods") if "period" in df.columns else []
-    only_lead = st.toggle("Show only rows on the lead sheet", key="raw_only_lead",
-                          disabled="on_lead_sheet" not in df.columns)
+    props = c1.multiselect("Property", sorted(df["property_id"].unique()), key="raw_props", placeholder="All properties")
+    periods = (
+        c2.multiselect("Period", sorted(df["period"].unique()), key="raw_periods", placeholder="All periods")
+        if "period" in df.columns
+        else []
+    )
+    only_lead = c3.toggle("Lead-sheet rows only", key="raw_only_lead", disabled="on_lead_sheet" not in df.columns)
+    search = st.text_input("Search", key="raw_search", placeholder="Search all columns")
     view = df
     if "on_lead_sheet" in df.columns and only_lead:
         view = view[view["on_lead_sheet"] == "Yes"]
@@ -150,144 +412,157 @@ def render_raw_data(lead: pd.DataFrame) -> None:
         view = view[mask]
     st.caption(f"Showing {len(view):,} of {len(df):,} rows")
     st.dataframe(view, hide_index=True, width="stretch", height=420)
-    st.download_button("Download filtered CSV", data=view.to_csv(index=False).encode("utf-8"),
-                       file_name="royalty_raw_filtered.csv", mime="text/csv", key="raw_download")
+    st.download_button(
+        "Download filtered CSV",
+        data=view.to_csv(index=False).encode("utf-8"),
+        file_name="royalty_raw_filtered.csv",
+        mime="text/csv",
+        key="raw_download",
+    )
+
+
+def render_sidebar() -> None:
+    with st.sidebar:
+        st.markdown("### Audit agent")
+        st.caption(
+            "Re-tests the synthetic data against the control rules, then optionally adds "
+            "AI notes. Schedulable (for example monthly) with run_agent.py --period YYYY-MM."
+        )
+        periods = sorted({r["period"] for r in run_agent.build_population(ROOT)[0]})
+        scope = st.selectbox("Period to test", ["All periods"] + periods, index=0)
+        has_secret = _secret("XAI_API_KEY") is not None
+        has_any_key, _, _ = key_available()
+        # The live model is the default only when the key is in st.secrets; otherwise demo notes.
+        choice = st.radio("AI ranking", list(MODES), index=1 if has_secret else 0)
+        if has_secret:
+            st.caption("Live AI ranking is enabled (API key found in app secrets).")
+        elif has_any_key:
+            st.caption("Live AI key found in the local environment only; hosted deploys need it in app secrets.")
+        else:
+            st.caption("Live AI requires an API key in app secrets; demo notes are used otherwise.")
+        if st.button("Run audit agent", type="primary"):
+            with st.spinner("Running audit agent\u2026"):
+                st.session_state["agent_status"] = run_agent_now(None if scope == "All periods" else scope, choice)
+            st.rerun()
+        if st.session_state.get("agent_status"):
+            st.caption(st.session_state["agent_status"])
+        st.divider()
+        if st.button("Regenerate synthetic data", help="Rebuild the synthetic extracts and re-run the agent."):
+            ensure_data(force=True)
+            st.session_state.pop("agent_status", None)
+            st.rerun()
 
 
 def render_exceptions(lead: pd.DataFrame, config: dict) -> None:
-    st.subheader("Rules fired")
-    rules = config["rules"]
-    counts = [int(lead["rules_fired"].fillna("").str.contains(r["id"], regex=False).sum()) for r in rules]
-    chart = pd.DataFrame({"Rule ID": [r["id"] for r in rules], "Rule": [r["name"] for r in rules],
-                          "Count": counts, "Points": [r["points"] for r in rules]})
-    left, right = st.columns((2, 1))
-    left.bar_chart(chart.set_index("Rule ID")["Count"])
-    right.dataframe(chart, hide_index=True, width="stretch")
+    st.markdown("### Rules fired")
+    st.altair_chart(rules_chart(config, lead), width="stretch")
 
-    st.subheader("Ranked exceptions")
+    st.markdown("### Ranked exceptions")
     f1, f2, f3 = st.columns(3)
-    sel_prop = f1.selectbox("Property", ["All"] + sorted(lead["property_id"].unique().tolist()))
-    sel_period = f2.selectbox("Period", ["All"] + sorted(lead["period"].unique().tolist()))
-    sel_tier = f3.selectbox("Risk tier", ["All"] + sorted(lead["risk_tier"].unique().tolist()))
-    filtered = lead
-    if sel_prop != "All":
-        filtered = filtered[filtered["property_id"] == sel_prop]
-    if sel_period != "All":
-        filtered = filtered[filtered["period"] == sel_period]
-    if sel_tier != "All":
-        filtered = filtered[filtered["risk_tier"] == sel_tier]
+    sel_prop = f1.selectbox("Property", ["All properties"] + sorted(lead["property_id"].unique().tolist()), label_visibility="collapsed")
+    sel_period = f2.selectbox("Period", ["All periods"] + sorted(lead["period"].unique().tolist()), label_visibility="collapsed")
+    sel_tier = f3.selectbox("Risk tier", ["All tiers"] + sorted(lead["risk_tier"].unique().tolist()), label_visibility="collapsed")
+    filtered = lead.copy()
+    for col, value, all_label in (
+        ("property_id", sel_prop, "All properties"),
+        ("period", sel_period, "All periods"),
+        ("risk_tier", sel_tier, "All tiers"),
+    ):
+        if value != all_label:
+            filtered = filtered[filtered[col] == value]
+    filtered = filtered.reset_index(drop=True)
 
-    cols = [c for c in run_agent.LEAD_FIELDS if c not in ("reasons",)]
-    table = filtered[[c for c in cols if c in filtered.columns]].reset_index(drop=True)
-    st.dataframe(table.style.apply(style_trigger_cells, config=config, axis=None),
-                 hide_index=True, width="stretch", height=380)
-    st.caption(f"Highlight legend: light red (#{HIGHLIGHT_HIGH}) marks the cells behind a high-weight rule "
-               f"(large revenue mismatch, royalty vs contract, missing submission, spike/drop vs history); "
-               f"amber (#{HIGHLIGHT_MODERATE}) marks a moderate-weight rule (moderate mismatch, late "
-               f"submission, marketing fee, room nights). est_royalty_exposure = contract-rate royalty on CRS "
-               f"revenue minus royalty paid.")
-    d1, d2 = st.columns(2)
-    d1.download_button("Download lead_sheet.csv", data=LEAD.read_bytes(), file_name="lead_sheet.csv", mime="text/csv")
-    if EXCEL.exists():
-        d2.download_button("Download lead_sheet.xlsx", data=EXCEL.read_bytes(), file_name="lead_sheet.xlsx",
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
-    st.subheader("Exception drill-down")
     if filtered.empty:
         st.info("No exceptions match the current filters.")
-        return
-    selected = st.selectbox("Select an exception", filtered["item_id"].tolist())
-    row = filtered[filtered["item_id"] == selected].iloc[0]
+    else:
+        view = filtered.copy()
+        view["rules"] = view["rules_fired"].map(lambda v: " \u00b7 ".join(c.split("_")[0] for c in rule_codes(v)))
+        cols = [c for c, _, _ in TABLE_COLUMNS if c in view.columns]
+        # rules_fired stays in the frame (hidden by column_order) so the Styler can read it.
+        view, formatters = prepare_table(view, FORMATS, text_cols=("submission_date",))
+        styled = (
+            view.style.apply(style_trigger_cells, config=config, axis=None)
+            .map(tier_style, subset=["risk_tier"])
+            .format(formatters)
+        )
+        table_key = "ex_table_" + "|".join([sel_prop, sel_period, sel_tier, str(LEAD.stat().st_mtime_ns)])
+        event = st.dataframe(
+            styled,
+            hide_index=True,
+            width="stretch",
+            height=min(36 * (len(view) + 1) + 3, 440),
+            column_order=cols,
+            column_config={c: st.column_config.Column(label, width=w) for c, label, w in TABLE_COLUMNS if c in view.columns},
+            on_select="rerun",
+            selection_mode="single-row",
+            key=table_key,
+        )
+        st.markdown(legend_html(), unsafe_allow_html=True)
 
-    def money(v):
-        return "—" if pd.isna(v) else f"${float(v):,.2f}"
+        rows = list((event or {}).get("selection", {}).get("rows", []))
+        selected_id = str(filtered.iloc[rows[0]]["item_id"]) if rows else None
 
-    def pctv(v):
-        return "—" if pd.isna(v) else f"{float(v):+.1f}%"
+        b1, b2, b3 = st.columns([1.3, 1.3, 4])
+        b1.download_button("Lead sheet (CSV)", data=LEAD.read_bytes(), file_name="lead_sheet.csv", mime="text/csv")
+        if EXCEL.exists():
+            b2.download_button(
+                "Workpaper (XLSX)",
+                data=EXCEL.read_bytes(),
+                file_name="lead_sheet.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        reopen = False
+        if selected_id:
+            reopen = b3.button(f"Open detail for {selected_id}", key="open_detail")
+        # A dialog stays open across reruns only if re-called, so open it once per new
+        # selection; the button re-opens it after it has been dismissed.
+        if not selected_id:
+            st.session_state.pop("detail_opened", None)
+        elif reopen or st.session_state.get("detail_opened") != (table_key, selected_id):
+            st.session_state["detail_opened"] = (table_key, selected_id)
+            show_detail(filtered.iloc[rows[0]].to_dict(), config)
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Risk score", int(row["risk_score"]))
-    k2.metric("Risk tier", str(row["risk_tier"]))
-    k3.metric("Est. royalty exposure", money(row["est_royalty_exposure"]))
-    k4.metric("Submitted", "No submission" if pd.isna(row["submission_date"]) else str(row["submission_date"]))
-    cmp_df = pd.DataFrame([
-        ["Room revenue (reported vs CRS)", money(row["reported_revenue"]), money(row["crs_revenue"]), pctv(row["revenue_variance_pct"])],
-        ["Room nights (reported vs CRS)", "—" if pd.isna(row["reported_nights"]) else f"{row['reported_nights']:,.0f}",
-         "—" if pd.isna(row["crs_nights"]) else f"{row['crs_nights']:,.0f}", pctv(row["nights_variance_pct"])],
-        ["Royalty (paid vs expected)", money(row["royalty_paid"]), money(row["expected_royalty"]), pctv(row["royalty_variance_pct"])],
-        ["Marketing fee (paid vs expected)", money(row["marketing_paid"]), money(row["expected_marketing"]), pctv(row["marketing_variance_pct"])],
-        ["Revenue vs prior-period median", money(row["reported_revenue"]), money(row["history_baseline_revenue"]), pctv(row["history_change_pct"])],
-    ], columns=["Test", "Reported / paid", "Expected / CRS / baseline", "Variance"])
-    st.dataframe(cmp_df, hide_index=True, width="stretch")
-    a, b = st.columns(2)
-    with a:
-        st.markdown("**Rules fired**")
-        st.write(str(row["rules_fired"]))
-        st.markdown("**Reasons**")
-        st.write(str(row["reasons"]))
-    with b:
-        st.markdown("**Suggested action**")
-        st.write(str(row["suggested_action"]))
-        st.markdown("**LLM note**")
-        if pd.isna(row["llm_note"]) or not str(row["llm_note"]).strip():
-            st.info("No LLM note yet. Use the sidebar to run the agent with the mock or real LLM step.")
-        else:
-            st.write(str(row["llm_note"]))
+    with st.expander("Control tests and thresholds"):
+        fired = lead["rules_fired"].fillna("")
+        table = pd.DataFrame(
+            [
+                {
+                    "Rule": r["id"].split("_")[0],
+                    "Control test": r["name"],
+                    "Points": r["points"],
+                    "Parameters": ", ".join(f"{k} {v}" for k, v in r.get("params", {}).items()) or "\u2014",
+                    "Exceptions": int(fired.str.contains(r["id"], regex=False).sum()),
+                    "What it checks": r.get("description", ""),
+                }
+                for r in config["rules"]
+            ]
+        )
+        st.dataframe(table, hide_index=True, width="stretch")
 
 
 def render() -> None:
     require_password()
     ensure_data()
+    st.markdown(PAGE_CSS, unsafe_allow_html=True)
+    render_sidebar()
     config = run_agent.load_rules(RULES)
     meta = json.loads(META.read_text(encoding="utf-8"))
     lead = pd.read_csv(LEAD)
 
-    with st.sidebar:
-        st.header("Audit agent")
-        st.caption("A re-runnable routine: pull the data, apply the control tests, optionally rank with an LLM, "
-                   "produce a lead sheet for the reviewer. Run it on demand here, or schedule it monthly "
-                   "(`run_agent.py --period YYYY-MM`).")
-        pop = run_agent.build_population(ROOT)[0]
-        periods = sorted({r["period"] for r in pop})
-        scope = st.selectbox("Period to test", ["All periods"] + periods, index=0)
-        st.subheader("Optional LLM ranking")
-        st.caption("Non-blocking. Hosted runs default to **mock** unless `XAI_API_KEY` is in Streamlit secrets. "
-                   "A Microsoft shop would run this step via Azure OpenAI or Copilot Studio in their tenant.")
-        has_secret = _secret("XAI_API_KEY") is not None
-        has_any_key, _, key_source = key_available()
-        options = ["Mock (deterministic demo notes)", "Real Grok API", "Off (rules only)"]
-        # Default to live Grok only when the key is in st.secrets (Cloud or local secrets.toml).
-        choice = st.radio("LLM mode", options, index=1 if has_secret else 0)
-        if choice.startswith("Real") and not has_any_key:
-            st.info("No API key found in secrets or the environment. The run will fall back to mock.")
-        elif choice.startswith("Real") and key_source == "env" and not has_secret:
-            st.info("Key found in the local environment; hosted deploys need it in st.secrets.")
-        if st.button("Run audit agent", type="primary"):
-            with st.spinner("Running audit agent…"):
-                st.session_state["agent_status"] = run_agent_now(None if scope == "All periods" else scope, choice)
-            st.rerun()
-        if st.session_state.get("agent_status"):
-            st.write(st.session_state["agent_status"])
-        st.divider()
-        if st.button("Regenerate synthetic data"):
-            ensure_data(force=True)
-            st.session_state.pop("agent_status", None)
-            st.rerun()
-
-    st.title("Royalty Exception Audit Agent")
-    st.caption("Franchise fee / royalty calculation monitoring for a franchisor — **synthetic data only**. "
-               "The audit agent compares franchisee-reported revenue and royalty to the central reservation "
-               "system (CRS) and the contract master, and hands a ranked lead sheet to the reviewer.")
+    st.title(APP_TITLE)
+    st.caption(APP_BLURB)
     n_high = int((lead["risk_tier"] == "High").sum())
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Property-periods tested", f"{meta['in_scope']:,}")
-    c2.metric("Exceptions", f"{len(lead):,}")
-    c3.metric("High / Medium", f"{n_high} / {len(lead) - n_high}")
-    c4.metric("Properties", meta["properties"])
-    c5.metric("Est. royalty exposure", f"${lead['est_royalty_exposure'].fillna(0).sum():,.0f}")
-    st.caption(f"Periods {meta['first_period']} through {meta['last_period']}  ·  scope: "
-               f"{meta['period'] or 'all periods'}  ·  as-of {meta['as_of']}  ·  last run {meta['run_at']}  ·  "
-               f"score cutoff {config['score_threshold']}, High at {config.get('high_tier_threshold', 9)}+")
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Property-periods tested", f"{meta['in_scope']:,}")
+    m2.metric("Exceptions", f"{len(lead):,}")
+    m3.metric("High / Medium", f"{n_high} / {len(lead) - n_high}")
+    m4.metric("Properties", meta["properties"])
+    m5.metric("Est. royalty exposure", f"${lead['est_royalty_exposure'].fillna(0).sum():,.0f}")
+    st.caption(
+        f"{SCOPE_NOTE}  \u00b7  Periods {meta['first_period']} to {meta['last_period']}  \u00b7  "
+        f"scope: {meta['period'] or 'all periods'}  \u00b7  last run {meta['run_at']}  \u00b7  "
+        f"Score cutoff {config['score_threshold']}, High tier at {config.get('high_tier_threshold', 9)}+"
+    )
     tab_ex, tab_raw = st.tabs(["Exceptions", "Raw data"])
     with tab_ex:
         if lead.empty:

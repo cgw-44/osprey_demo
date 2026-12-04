@@ -1,5 +1,5 @@
 # Minimal dependencies for the lead-sheet Excel export and Streamlit review app.
 # The generator, rules pipeline, and LLM client use the Python standard library only.
-streamlit>=1.40
+streamlit>=1.50
 pandas>=2.2
 openpyxl>=3.1

@@ -26,8 +26,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-HIGHLIGHT_HIGH = "F5B7B1"       # light red: high-weight rule trigger
-HIGHLIGHT_MODERATE = "FCE4B3"   # amber: moderate-weight rule trigger
+HIGHLIGHT_HIGH = "E5A59D"       # light red: high-weight rule trigger
+HIGHLIGHT_MODERATE = "E3CC98"   # amber: moderate-weight rule trigger
 
 LEAD_FIELDS = [
     "rank", "item_id", "property_id", "period",
@@ -40,14 +40,14 @@ LEAD_FIELDS = [
     "history_baseline_revenue", "history_change_pct",
     "est_royalty_exposure",
     "rules_fired", "reasons", "risk_score", "risk_tier",
-    "llm_rank", "llm_note", "suggested_action",
+    "ai_rank", "ai_note", "suggested_action",
 ]
 MONEY_FIELDS = {"reported_revenue", "crs_revenue", "revenue_variance_amt", "royalty_paid",
                 "expected_royalty", "royalty_variance_amt", "marketing_paid",
                 "expected_marketing", "history_baseline_revenue", "est_royalty_exposure"}
 PCT_FIELDS = {"revenue_variance_pct", "nights_variance_pct", "royalty_variance_pct",
               "marketing_variance_pct", "history_change_pct"}
-INT_FIELDS = {"rank", "reported_nights", "crs_nights", "days_late", "risk_score", "llm_rank"}
+INT_FIELDS = {"rank", "reported_nights", "crs_nights", "days_late", "risk_score", "ai_rank"}
 
 
 # ----------------------------------------------------------------------------- loading
@@ -273,7 +273,7 @@ def evaluate_row(row, contract, history, config, rule_params, as_of) -> dict:
         "rules_fired": "|".join(f["id"] for f in fired),
         "reasons": "; ".join(f["reason"] for f in fired),
         "risk_score": score, "risk_tier": tier,
-        "llm_rank": "", "llm_note": "",
+        "ai_rank": "", "ai_note": "",
         "suggested_action": ACTIONS.get(top, "Review for reasonableness and document the disposition."),
     })
     return out
@@ -479,7 +479,7 @@ def write_excel(flagged, config, path, meta) -> Path | None:
     last = 1 + len(flagged)
     ex.freeze_panes = "C2"
     ex.auto_filter.ref = f"A1:{ox['col'](len(LEAD_FIELDS))}{last}"
-    widths = {"item_id": 14, "reasons": 70, "llm_note": 50, "suggested_action": 50, "rules_fired": 38}
+    widths = {"item_id": 14, "reasons": 70, "ai_note": 50, "suggested_action": 50, "rules_fired": 38}
     for c, field in enumerate(LEAD_FIELDS, 1):
         ex.column_dimensions[ox["col"](c)].width = widths.get(field, 14)
     ex.row_dimensions[1].height = 34
@@ -612,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--period", help="Only test this period (YYYY-MM), e.g. the month just closed")
     ap.add_argument("--as-of", type=date.fromisoformat, default=None, help="Review date (YYYY-MM-DD); default today")
     ap.add_argument("--no-llm", action="store_true", help="Skip the optional LLM ranking step")
-    ap.add_argument("--mock-llm", action="store_true", help="Write deterministic [MOCK] notes (no API key needed)")
+    ap.add_argument("--mock-llm", action="store_true", help="Write deterministic [DEMO] notes (no API key needed)")
     args = ap.parse_args(argv)
     if args.no_llm and args.mock_llm:
         ap.error("use only one of --no-llm / --mock-llm")

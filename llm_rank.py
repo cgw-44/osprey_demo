@@ -70,8 +70,8 @@ def build_prompt(rows: list[dict]) -> str:
         ),
         "output": (
             "Return ONLY valid JSON with this shape: "
-            '{"items": [{"override_id": "OV0000", "llm_rank": 1, "llm_note": "one sentence"}]}. '
-            "llm_rank is 1 for the highest-priority item. llm_note must be a single sentence "
+            '{"items": [{"override_id": "OV0000", "ai_rank": 1, "ai_note": "one sentence"}]}. '
+            "ai_rank is 1 for the highest-priority item. ai_note must be a single sentence "
             "summarizing why the item warrants review."
         ),
         "exceptions": compact,
@@ -106,10 +106,10 @@ def mock_notes(rows: list[dict]) -> list[dict]:
         else:
             reason = ", ".join(bits[:-1]) + f", and {bits[-1]}"
         note = (
-            f"[MOCK] Ranked {i} because this exception combines {reason}."
+            f"[DEMO] Ranked {i} because this exception combines {reason}."
         )
         items.append(
-            {"override_id": row["override_id"], "llm_rank": i, "llm_note": note}
+            {"override_id": row["override_id"], "ai_rank": i, "ai_note": note}
         )
     return items
 
@@ -173,11 +173,11 @@ def parse_items(content: str) -> list[dict]:
         if not oid:
             continue
         try:
-            rank = int(item.get("llm_rank"))
+            rank = int(item.get("ai_rank"))
         except (TypeError, ValueError):
             rank = None
-        note = str(item.get("llm_note", "")).strip()
-        cleaned.append({"override_id": oid, "llm_rank": rank, "llm_note": note})
+        note = str(item.get("ai_note", "")).strip()
+        cleaned.append({"override_id": oid, "ai_rank": rank, "ai_note": note})
     return cleaned
 
 
@@ -188,13 +188,13 @@ def apply_items(rows: list[dict], items: list[dict]) -> list[dict]:
         item = by_id.get(row["override_id"])
         new_row = dict(row)
         if item:
-            new_row["llm_rank"] = item["llm_rank"] if item["llm_rank"] is not None else ""
-            new_row["llm_note"] = item["llm_note"]
+            new_row["ai_rank"] = item["ai_rank"] if item["ai_rank"] is not None else ""
+            new_row["ai_note"] = item["ai_note"]
         updated.append(new_row)
     # Re-sort display order by llm_rank when present, else keep current rank
     def sort_key(r):
         try:
-            lr = int(r.get("llm_rank"))
+            lr = int(r.get("ai_rank"))
         except (TypeError, ValueError):
             lr = 10_000 + int(r.get("rank") or 0)
         return (lr, int(r.get("rank") or 0))
@@ -349,12 +349,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-llm",
         action="store_true",
-        help="Skip the LLM step entirely; leave llm_rank / llm_note blank.",
+        help="Skip the LLM step entirely; leave ai_rank / ai_note blank.",
     )
     parser.add_argument(
         "--mock-llm",
         action="store_true",
-        help="Write deterministic [MOCK] notes without calling the API.",
+        help="Write deterministic [DEMO] notes without calling the API.",
     )
     parser.add_argument(
         "--model",

@@ -12,7 +12,7 @@ In the practical internal-audit sense, an *audit agent* is a **re-runnable routi
    revenue and room nights, and the contract master (royalty %, marketing fee %, exclusions, ramp-up terms);
 2. **applies the control tests** in `rules.json` (transparent point-weighted rules, each hit explained);
 3. **optionally calls an LLM** to rank the flagged items and write a one-sentence summary — the step is
-   optional and non-blocking (no key or an API failure leaves the LLM columns blank);
+   optional and non-blocking (no key or an API failure leaves the AI columns blank);
 4. **produces a lead sheet** (`lead_sheet.csv` and an Excel workpaper with a Control Test sheet); and
 5. **hands it to a reviewer** (the Streamlit view, or the files).
 
@@ -29,7 +29,7 @@ It can be **run on demand** or **scheduled** (for example monthly, right after t
 | `planted_answer_key.csv` | Reviewer-only list of planted anomalies, decoys, and correctly handled contract terms |
 | `rules.json` | Rule names, descriptions, point weights, thresholds, severity, and which cells each rule highlights |
 | `run_agent.py` | **Agent entrypoint**: rules pipeline, scoring, lead sheet, Excel workpaper, logging |
-| `llm_rank.py` | Optional Grok ranking / summary on flagged items only (prompt and raw response logged) |
+| `llm_rank.py` | Optional AI ranking / summary on flagged items only (prompt and raw response logged) |
 | `app.py` | Streamlit view for screen-sharing |
 | `lead_sheet.csv`, `lead_sheet.xlsx`, `run_meta.json` | Latest agent output |
 | `logs/` | Created at run time: `rules_run_*.json` (thresholds, counts in/out, rule hit counts) and `llm_run_*.json` (exact prompt and raw response) — git-ignored |
@@ -61,25 +61,25 @@ python -m pip install -r requirements.txt   # from the repository root
 
 cd royalty_demo
 python generate_data.py                     # seeded, writes the extracts and answer key
-python run_agent.py --mock-llm              # rules + deterministic [MOCK] notes (no key needed)
+python run_agent.py --mock-llm              # rules + deterministic [DEMO] notes (no key needed)
 python run_agent.py --no-llm                # rules only
-python run_agent.py                         # real Grok call if XAI_API_KEY is set, otherwise skipped
+python run_agent.py                         # live AI call if XAI_API_KEY is set, otherwise skipped
 python run_agent.py --period 2026-10        # test one month only (history still uses prior months)
 
 # from the repository root:
 streamlit run royalty_demo/app.py
 ```
 
-The app has a **Run audit agent** button (period scope and LLM mode in the sidebar), ranked exceptions with
+The app has a **Run audit agent** button (period scope and AI ranking mode in the sidebar), ranked exceptions with
 trigger-cell highlighting (light red = high-weight rule, amber = moderate; black text), a drill-down, a
 **Raw data** tab (merged view with an `on_lead_sheet` marker, plus each source extract), and downloads. Set
 `APP_PASSWORD` in Streamlit secrets to enable the password gate; without it the gate is skipped with a note.
 
 ### Optional LLM step
 
-- Endpoint `https://api.x.ai/v1` (OpenAI-compatible); key from `XAI_API_KEY` (environment or Streamlit
-  secrets, never hard-coded or logged); model from `XAI_MODEL` (default `grok-4.3`, listed on https://docs.x.ai/developers/models; override if you want another current chat model such as `grok-4.7`).
-- `--mock-llm` writes clearly labelled `[MOCK]` notes; `--no-llm` skips; with no key the default skips.
+- Endpoint and default model are defined in `llm_rank.py` (OpenAI-compatible); key from `XAI_API_KEY`
+  (environment or Streamlit secrets, never hard-coded or logged); override the model with `XAI_MODEL`.
+- `--mock-llm` writes clearly labelled `[DEMO]` notes; `--no-llm` skips; with no key the default skips.
 - A Microsoft shop would run this same step through **Azure OpenAI or Copilot Studio inside their own tenant**.
 
 ## How it would be scheduled monthly

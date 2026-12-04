@@ -34,8 +34,8 @@ LEAD_FIELDS = [
     "reasons",
     "risk_score",
     "risk_tier",
-    "llm_rank",
-    "llm_note",
+    "ai_rank",
+    "ai_note",
     "suggested_action",
 ]
 
@@ -43,8 +43,8 @@ LEAD_FIELDS = [
 
 # Cell-highlight colors for rule-triggering fields (shared with the Streamlit app).
 # Light red = high-weight rule; amber = moderate variance.
-HIGHLIGHT_HIGH = "F5B7B1"
-HIGHLIGHT_MODERATE = "FCE4B3"
+HIGHLIGHT_HIGH = "E5A59D"
+HIGHLIGHT_MODERATE = "E3CC98"
 
 
 def highlight_fields(rules_fired: str | None) -> dict[str, str]:
@@ -190,8 +190,8 @@ def evaluate_row(row: dict, config: dict) -> dict:
         "reasons": "; ".join(item["reason"] for item in fired),
         "risk_score": score,
         "risk_tier": tier,
-        "llm_rank": row.get("llm_rank", ""),
-        "llm_note": row.get("llm_note", ""),
+        "ai_rank": row.get("ai_rank", ""),
+        "ai_note": row.get("ai_note", ""),
         "suggested_action": suggested_action(tier, fired),
         "_fired": fired,
     }
@@ -326,8 +326,8 @@ def write_excel(
     font_body = ox["Font"](name="Calibri", size=10)
     font_bold = ox["Font"](name="Calibri", size=10, bold=True)
     fill_header = ox["PatternFill"]("solid", fgColor="1B4F72")
-    fill_high = ox["PatternFill"]("solid", fgColor="F5B7B1")
-    fill_med = ox["PatternFill"]("solid", fgColor="FCE4B3")
+    fill_high = ox["PatternFill"]("solid", fgColor="E5A59D")
+    fill_med = ox["PatternFill"]("solid", fgColor="E3CC98")
     fill_label = ox["PatternFill"]("solid", fgColor="D6EAF8")
     thin = ox["Border"](
         left=ox["Side"](style="thin", color="BFBFBF"),
@@ -562,7 +562,7 @@ def write_excel(
         triggered = highlight_fields(row.get("rules_fired"))
         for c_idx, field in enumerate(LEAD_FIELDS, start=1):
             value = row.get(field, "")
-            if field in {"rank", "risk_score", "user_overrides_last_7_days", "llm_rank"}:
+            if field in {"rank", "risk_score", "user_overrides_last_7_days", "ai_rank"}:
                 try:
                     value = int(value) if str(value) != "" else ""
                 except (TypeError, ValueError):
@@ -620,8 +620,8 @@ def write_excel(
         "reasons": 60,
         "risk_score": 12,
         "risk_tier": 12,
-        "llm_rank": 10,
-        "llm_note": 50,
+        "ai_rank": 10,
+        "ai_note": 50,
         "suggested_action": 46,
     }
     for col, field in enumerate(LEAD_FIELDS, start=1):

@@ -1,35 +1,71 @@
 #!/usr/bin/env python3
 """Streamlit review app for the rate-override exception monitoring demo.
 
-Run from this folder:  streamlit run app.py
+Run from the repository root:  streamlit run app.py
 All paths are resolved relative to this file so the app works locally and on
 Streamlit Community Cloud.
+
+Layout (kept identical to the royalty app): title and one-line description,
+compact metrics, rules-fired chart, ranked exceptions table (click a row for
+the detail dialog), downloads, then secondary content (raw data tab, control
+tests, full detail fields, optional AI note).
 """
 
 from __future__ import annotations
 
+import math
 import os
+import re
+import sys
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
-import flag_exceptions
-import generate_data
-import llm_rank
-from flag_exceptions import HIGHLIGHT_HIGH, HIGHLIGHT_MODERATE, highlight_fields
-
 ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import flag_exceptions  # noqa: E402
+import generate_data  # noqa: E402
+import llm_rank  # noqa: E402
+from flag_exceptions import HIGHLIGHT_HIGH, HIGHLIGHT_MODERATE, highlight_fields  # noqa: E402
+
 OVERRIDES = ROOT / "rate_overrides.csv"
 LEAD = ROOT / "lead_sheet.csv"
 EXCEL = ROOT / "lead_sheet.xlsx"
 RULES = ROOT / "rules.json"
 
-st.set_page_config(
-    page_title="Rate-Override Exception Monitor",
-    page_icon="🏨",
-    layout="wide",
+APP_TITLE = "Rate-Override Exception Monitor"
+APP_BLURB = (
+    "An audit agent that re-tests every rate override against five control rules, "
+    "ranks the exceptions, and prepares a lead sheet for reviewer follow-up."
 )
+SCOPE_NOTE = "Synthetic hospitality data only — no client data."
+ACCENT = "#7C9CC4"
+MODES = {"Demo notes (no AI call)": "mock", "Live AI model": "real", "Off": "off"}
+
+st.set_page_config(page_title=APP_TITLE, page_icon="🏨", layout="wide")
+
+# Shared look (the royalty app carries the same block so each app stands alone).
+PAGE_CSS = """
+<style>
+.block-container {padding-top: 2.4rem; padding-bottom: 3rem; max-width: 1500px;}
+h1 {font-size: 1.75rem !important; font-weight: 600 !important; letter-spacing: -0.01em;}
+h2, h3 {font-size: 1.02rem !important; font-weight: 600 !important; letter-spacing: 0.02em;
+        text-transform: uppercase; opacity: 0.85;}
+[data-testid="stMetric"] {background: rgba(128,128,128,0.08); border: 1px solid rgba(128,128,128,0.22);
+        border-radius: 8px; padding: 0.55rem 0.9rem;}
+[data-testid="stMetricLabel"] p {font-size: 0.72rem; opacity: 0.7; text-transform: uppercase;
+        letter-spacing: 0.05em;}
+[data-testid="stMetricValue"] {font-size: 1.4rem;}
+.legend {font-size: 0.8rem; opacity: 0.85; margin: 0.15rem 0 0.6rem 0;}
+.legend span {color: #000; padding: 0.05rem 0.55rem; border-radius: 4px; margin: 0 0.3rem;}
+.pill {display: inline-block; padding: 0.05rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
+        font-weight: 600; color: #000;}
+</style>
+"""
 
 
 def _secret(name: str) -> str | None:
@@ -54,7 +90,7 @@ def require_password() -> None:
         return
     if st.session_state.get("authenticated"):
         return
-    st.title("Rate-Override Exception Monitor")
+    st.title(APP_TITLE)
     st.caption("Demo access is password-protected.")
     entered = st.text_input("Password", type="password", key="login_password")
     if st.button("Enter") or entered:
@@ -66,25 +102,23 @@ def require_password() -> None:
     st.stop()
 
 
+def run_rules() -> dict:
+    return flag_exceptions.run(
+        source_path=OVERRIDES,
+        rules_path=RULES,
+        lead_path=LEAD,
+        excel_path=EXCEL,
+        log_dir=ROOT / "logs",
+    )
+
+
 def ensure_data(force: bool = False) -> None:
     if force or not OVERRIDES.exists():
         generate_data.generate(out_dir=ROOT)
-        flag_exceptions.run(
-            source_path=OVERRIDES,
-            rules_path=RULES,
-            lead_path=LEAD,
-            excel_path=EXCEL,
-            log_dir=ROOT / "logs",
-        )
+        run_rules()
         return
     if not LEAD.exists():
-        flag_exceptions.run(
-            source_path=OVERRIDES,
-            rules_path=RULES,
-            lead_path=LEAD,
-            excel_path=EXCEL,
-            log_dir=ROOT / "logs",
-        )
+        run_rules()
 
 
 def load_csv(path: Path) -> pd.DataFrame:
@@ -110,35 +144,104 @@ def key_available() -> tuple[bool, str | None, str]:
     return False, None, "none"
 
 
-def run_llm(mode: str) -> str:
-    available, key, source = key_available()
-    api_key = key if (mode == "real" and available) else None
+def model_name() -> str:
+    return _secret("XAI_MODEL") or os.environ.get("XAI_MODEL") or llm_rank.DEFAULT_MODEL
+
+
+def run_agent(choice: str) -> str:
+    """Re-run the rules, then the optional AI step. Never raises; returns a status line."""
+    mode = MODES[choice]
+    available, key, _ = key_available()
+    prefix = ""
     if mode == "real" and not available:
         mode = "mock"
-        message_prefix = "No XAI_API_KEY available; ran mock instead. "
-    else:
-        message_prefix = ""
-        if mode == "real" and source == "env" and _secret("XAI_API_KEY") is None:
-            message_prefix = "Using XAI_API_KEY from the local environment. "
-    result = llm_rank.run(
-        lead_path=LEAD,
-        mode=mode,
-        model=_secret("XAI_MODEL") or os.environ.get("XAI_MODEL") or llm_rank.DEFAULT_MODEL,
-        api_key=api_key,
-        log_dir=ROOT / "logs",
-        root=ROOT,
-    )
-    if result.get("skipped_reason"):
-        return message_prefix + result["skipped_reason"]
-    return (
-        message_prefix
-        + f"LLM step finished (mode={result['mode']}, items={result['applied']})."
-    )
+        prefix = "No AI key available, so demo notes were used. "
+    try:
+        res = run_rules()
+    except Exception as exc:  # keep the app usable whatever happens
+        return f"Rules run failed: {type(exc).__name__}."
+    text = f"{prefix}Rules re-run: {res['population']:,} overrides tested, {res['exceptions']} exceptions."
+    if mode == "off":
+        return text + " AI step off."
+    try:
+        # 'auto' with a key calls the live model but degrades to blank notes on any API error.
+        out = llm_rank.run(
+            lead_path=LEAD,
+            mode="auto" if mode == "real" else "mock",
+            model=model_name(),
+            api_key=key if mode == "real" else None,
+            log_dir=ROOT / "logs",
+            root=ROOT,
+        )
+    except Exception as exc:
+        return text + " AI step failed; notes unchanged."
+    if out.get("skipped_reason"):
+        return text + " AI step skipped (live model unavailable); notes left blank."
+    kind = "live" if out.get("mode") == "real" else "demo"
+    return text + f" AI notes added ({kind}, {out['applied']} items)."
 
+
+# ---------------------------------------------------------------------------
+# Table styling and detail
+# ---------------------------------------------------------------------------
+TABLE_COLUMNS = [  # (field, header, pixel width)
+    ("rank", "#", 36),
+    ("override_id", "ID", 72),
+    ("property_id", "Property", 74),
+    ("user_id", "User", 56),
+    ("timestamp", "Posted", 124),
+    ("shift", "Shift", 80),
+    ("original_rate", "Orig. rate", 72),
+    ("override_rate", "New rate", 72),
+    ("variance_amount", "Var $", 70),
+    ("variance_pct", "Var %", 62),
+    ("approval_recorded", "Approved", 72),
+    ("user_overrides_last_7_days", "User 7d", 66),
+    ("risk_score", "Score", 54),
+    ("risk_tier", "Tier", 64),
+    ("rules", "Rules", 130),
+]
+FORMATS = {
+    "rank": "{:.0f}",
+    "original_rate": "${:,.2f}",
+    "override_rate": "${:,.2f}",
+    "variance_amount": "${:,.2f}",
+    "variance_pct": "{:.1f}%",
+    "user_overrides_last_7_days": "{:.0f}",
+    "risk_score": "{:.0f}",
+}
+
+
+def md_safe(text: object) -> str:
+    """Escape dollar signs so markdown does not treat amounts as LaTeX math."""
+    return str(text if text is not None else "").replace("$", "\\$")
+
+
+def prepare_table(view: pd.DataFrame, formats: dict, text_cols: tuple = ()) -> tuple[pd.DataFrame, dict]:
+    """Return (view, formatters) with missing values shown as an em dash.
+
+    Streamlit renders null cells as "None" even when a Styler supplies a display string, so
+    nulls are swapped for inf (numbers) or "" (text) and the formatter prints the dash.
+    """
+    view = view.copy()
+    formatters: dict = {}
+    for col, fmt in formats.items():
+        if col in view.columns:
+            view[col] = pd.to_numeric(view[col], errors="coerce").fillna(float("inf"))
+            formatters[col] = (lambda f: lambda v: "\u2014" if not math.isfinite(v) else f.format(v))(fmt)
+    for col in text_cols:
+        if col in view.columns:
+            view[col] = view[col].fillna("").astype(str)
+            formatters[col] = lambda v: v or "\u2014"
+    return view, formatters
+
+
+def rule_codes(rules_fired: object) -> list[str]:
+    return [p for p in str(rules_fired or "").split("|") if p]
 
 
 def style_trigger_cells(df: pd.DataFrame) -> pd.DataFrame:
-    """Return a Styler-compatible style frame highlighting rule-triggering cells."""
+    """Style frame: rule-triggering cells filled, black text so they read in dark mode."""
     styles = pd.DataFrame("", index=df.index, columns=df.columns)
     for idx, row in df.iterrows():
         for field, hex_color in highlight_fields(row.get("rules_fired")).items():
@@ -147,97 +250,175 @@ def style_trigger_cells(df: pd.DataFrame) -> pd.DataFrame:
     return styles
 
 
+def tier_style(value: object) -> str:
+    color = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(str(value))
+    return f"color: #{color}; font-weight: 600" if color else ""
+
+
+def legend_html() -> str:
+    return (
+        '<div class="legend">Highlighted cells triggered a rule: '
+        f'<span style="background:#{HIGHLIGHT_HIGH}">high weight</span>'
+        f'<span style="background:#{HIGHLIGHT_MODERATE}">moderate weight</span>'
+        "&nbsp;·&nbsp; select a row to open its detail</div>"
+    )
+
+
+def rules_chart(rules: dict, lead: pd.DataFrame) -> alt.Chart:
+    """Horizontal bars, one single-line label per rule, sorted by rule ID (same in both apps)."""
+    fired = lead["rules_fired"].fillna("") if "rules_fired" in lead.columns else pd.Series(dtype=str)
+    rows = []
+    for rule in sorted(rules["rules"], key=lambda r: r["id"]):
+        n = int(fired.str.contains(rule["id"], regex=False).sum())
+        rows.append(
+            {
+                "label": f"{rule['id'].split('_')[0]} \u2013 {rule['name']} ({n})",
+                "rule_id": rule["id"],
+                "description": rule.get("description", ""),
+                "exceptions": n,
+            }
+        )
+    data = pd.DataFrame(rows)
+    return (
+        alt.Chart(data)
+        .mark_bar(color=ACCENT, cornerRadiusEnd=3, size=14)
+        .encode(
+            y=alt.Y(
+                "label:N",
+                sort=data["label"].tolist(),
+                title=None,
+                axis=alt.Axis(labelLimit=480, ticks=False, domain=False),
+            ),
+            x=alt.X(
+                "exceptions:Q",
+                title=None,
+                axis=alt.Axis(tickMinStep=1, grid=False, labels=False, ticks=False, domain=False),
+            ),
+            tooltip=[
+                alt.Tooltip("rule_id:N", title="Rule ID"),
+                alt.Tooltip("description:N", title="Description"),
+                alt.Tooltip("exceptions:Q", title="Exceptions"),
+            ],
+        )
+        .properties(height=26 * len(data) + 8)
+    )
+
+
+def split_reasons(reasons: object, n: int) -> list[str]:
+    text = str(reasons or "")
+    parts = re.split(r";\s+(?=[A-Z])", text)
+    return parts if len(parts) == n else [text]
+
+
+@st.dialog("Exception detail", width="large")
+def show_detail(row: dict, rules: dict) -> None:
+    tier = str(row.get("risk_tier", ""))
+    fill = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(tier, "CCCCCC")
+    st.markdown(f"#### {row['override_id']} · Property {row['property_id']} · User {row['user_id']}")
+    st.markdown(
+        f'<span class="pill" style="background:#{fill}">{tier} risk · score {int(row["risk_score"])}</span>'
+        f"&nbsp; posted {str(row['timestamp']).replace('T', ' ')} · {row['shift']} shift",
+        unsafe_allow_html=True,
+    )
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Original rate", f"${float(row['original_rate']):,.2f}")
+    m2.metric("Override rate", f"${float(row['override_rate']):,.2f}")
+    m3.metric("Variance", f"${float(row['variance_amount']):,.2f}")
+    m4.metric("Variance %", f"{float(row['variance_pct']):.1f}%")
+
+    codes = rule_codes(row.get("rules_fired"))
+    names = {r["id"]: r["name"] for r in rules["rules"]}
+    reasons = split_reasons(row.get("reasons"), len(codes))
+    st.markdown("**Why it was flagged**")
+    if len(reasons) == len(codes):
+        for code, reason in zip(codes, reasons):
+            st.markdown(f"- **{code.split('_')[0]} · {names.get(code, code)}** — {md_safe(reason)}")
+    else:
+        st.markdown(f"- {md_safe(row.get('reasons', ''))}")
+
+    fields = highlight_fields(row.get("rules_fired"))
+    inputs = pd.DataFrame(
+        [
+            ("Posted", str(row["timestamp"]).replace("T", " "), "timestamp"),
+            ("Shift", row["shift"], "shift"),
+            ("Variance $", f"${float(row['variance_amount']):,.2f}", "variance_amount"),
+            ("Variance %", f"{float(row['variance_pct']):.1f}%", "variance_pct"),
+            ("Approval recorded", row.get("approval_recorded", ""), "approval_recorded"),
+            ("User overrides, trailing 7 days", f"{int(row['user_overrides_last_7_days'])}", "user_overrides_last_7_days"),
+        ],
+        columns=["Rule input", "Value", "field"],
+    )
+
+    def fill_inputs(df: pd.DataFrame) -> pd.DataFrame:
+        out = pd.DataFrame("", index=df.index, columns=df.columns)
+        for i, field in df["field"].items():
+            if field in fields:
+                out.at[i, "Value"] = f"background-color: #{fields[field]}; color: #000000"
+        return out
+
+    st.markdown("**Rule inputs** (shaded values triggered a rule)")
+    st.dataframe(
+        inputs.style.apply(fill_inputs, axis=None),
+        hide_index=True,
+        width="stretch",
+        column_order=["Rule input", "Value"],
+    )
+    st.markdown("**Suggested action**")
+    st.markdown(md_safe(row.get("suggested_action") or "—"))
+    note = row.get("ai_note")
+    st.markdown("**AI note**" + (f" · rank {int(row['ai_rank'])}" if pd.notna(row.get("ai_rank")) else ""))
+    if isinstance(note, str) and note.strip():
+        st.markdown(md_safe(note))
+    else:
+        st.caption("No AI note yet. Choose a mode in the sidebar and run the audit agent.")
+    with st.expander("All fields"):
+        full = pd.DataFrame(
+            [(k, "" if pd.isna(v) else str(v)) for k, v in row.items()], columns=["Field", "Value"]
+        )
+        st.dataframe(full, hide_index=True, width="stretch")
+
 
 def render_raw_data(overrides: pd.DataFrame, lead: pd.DataFrame) -> None:
     """Browse the raw rate-override population, with optional lead-sheet marking."""
-    st.subheader("Raw population")
     st.caption(
-        "All rows from rate_overrides.csv as loaded (no scoring or flag columns). "
-        "The on_lead_sheet column marks whether the override appears on the exception lead sheet."
+        "Every row of rate_overrides.csv as loaded, before scoring. "
+        "The on_lead_sheet column shows whether the override was flagged."
     )
     raw = overrides.copy()
-    lead_ids = set()
-    if "override_id" in lead.columns:
-        lead_ids = set(lead["override_id"].astype(str))
-    raw.insert(
-        0,
-        "on_lead_sheet",
-        raw["override_id"].astype(str).map(lambda oid: "Yes" if oid in lead_ids else "No"),
-    )
-
-    only_lead = st.toggle(
-        "Show only rows on the lead sheet",
-        value=False,
-        key="raw_only_lead",
-    )
-    search = st.text_input("Search all columns", value="", key="raw_search")
+    lead_ids = set(lead["override_id"].astype(str)) if "override_id" in lead.columns else set()
+    raw.insert(0, "on_lead_sheet", raw["override_id"].astype(str).map(lambda oid: "Yes" if oid in lead_ids else "No"))
 
     c1, c2, c3, c4 = st.columns(4)
     properties = sorted(raw["property_id"].dropna().astype(str).unique().tolist())
     users = sorted(raw["user_id"].dropna().astype(str).unique().tolist())
     shifts = sorted(raw["shift"].dropna().astype(str).unique().tolist())
-    sel_props = c1.multiselect(
-        "Property ID",
-        properties,
-        default=[],
-        key="raw_property",
-        help="Leave empty to include all properties.",
-    )
-    sel_users = c2.multiselect(
-        "User ID",
-        users,
-        default=[],
-        key="raw_user",
-        help="Leave empty to include all users.",
-    )
-    sel_shifts = c3.multiselect(
-        "Shift",
-        shifts,
-        default=[],
-        key="raw_shift",
-        help="Leave empty to include all shifts.",
-    )
+    sel_props = c1.multiselect("Property", properties, default=[], key="raw_property", placeholder="All properties")
+    sel_users = c2.multiselect("User", users, default=[], key="raw_user", placeholder="All users")
+    sel_shifts = c3.multiselect("Shift", shifts, default=[], key="raw_shift", placeholder="All shifts")
     ts = pd.to_datetime(raw["timestamp"], errors="coerce")
     min_d, max_d = ts.min().date(), ts.max().date()
-    date_range = c4.date_input(
-        "Date range",
-        value=(min_d, max_d),
-        min_value=min_d,
-        max_value=max_d,
-        key="raw_dates",
-    )
+    date_range = c4.date_input("Date range", value=(min_d, max_d), min_value=min_d, max_value=max_d, key="raw_dates")
+    s1, s2 = st.columns([3, 1])
+    search = s1.text_input("Search", value="", key="raw_search", placeholder="Search all columns")
+    only_lead = s2.toggle("Lead-sheet rows only", value=False, key="raw_only_lead")
 
-    view = raw
-    view_ts = ts
+    view, view_ts = raw, ts
     if only_lead:
         mask = view["on_lead_sheet"] == "Yes"
-        view = view[mask]
-        view_ts = view_ts[mask]
-    if sel_props:
-        mask = view["property_id"].astype(str).isin(sel_props)
-        view = view[mask]
-        view_ts = view_ts[mask]
-    if sel_users:
-        mask = view["user_id"].astype(str).isin(sel_users)
-        view = view[mask]
-        view_ts = view_ts[mask]
-    if sel_shifts:
-        mask = view["shift"].astype(str).isin(sel_shifts)
-        view = view[mask]
-        view_ts = view_ts[mask]
+        view, view_ts = view[mask], view_ts[mask]
+    for col, chosen in (("property_id", sel_props), ("user_id", sel_users), ("shift", sel_shifts)):
+        if chosen:
+            mask = view[col].astype(str).isin(chosen)
+            view, view_ts = view[mask], view_ts[mask]
     if isinstance(date_range, (list, tuple)) and len(date_range) == 2:
         start, end = date_range
         mask = (view_ts.dt.date >= start) & (view_ts.dt.date <= end)
-        view = view[mask]
-        view_ts = view_ts[mask]
-
+        view, view_ts = view[mask], view_ts[mask]
     query = (search or "").strip().lower()
     if query:
         col_mask = pd.Series(False, index=view.index)
         for col in view.columns:
-            col_mask = col_mask | view[col].astype(str).str.lower().str.contains(
-                query, regex=False, na=False
-            )
+            col_mask = col_mask | view[col].astype(str).str.lower().str.contains(query, regex=False, na=False)
         view = view[col_mask]
 
     st.caption(f"Showing {len(view):,} of {len(raw):,} rows")
@@ -251,254 +432,167 @@ def render_raw_data(overrides: pd.DataFrame, lead: pd.DataFrame) -> None:
     )
 
 
+def render_sidebar() -> str:
+    with st.sidebar:
+        st.markdown("### Audit agent")
+        st.caption(
+            "Re-tests the synthetic data against the control rules, then optionally adds "
+            "AI notes. Schedulable (for example monthly) outside this demo."
+        )
+        has_secret_key = _secret("XAI_API_KEY") is not None
+        has_any_key, _, key_source = key_available()
+        options = list(MODES)
+        # The live model is the default only when the key is in st.secrets; otherwise demo notes.
+        choice = st.radio("AI ranking", options, index=1 if has_secret_key else 0)
+        if has_secret_key:
+            st.caption("Live AI ranking is enabled (API key found in app secrets).")
+        elif has_any_key:
+            st.caption("Live AI key found in the local environment only; hosted deploys need it in app secrets.")
+        else:
+            st.caption("Live AI requires an API key in app secrets; demo notes are used otherwise.")
+        if st.button("Run audit agent", type="primary"):
+            with st.spinner("Running audit agent…"):
+                st.session_state["agent_status"] = run_agent(choice)
+            st.rerun()
+        if st.session_state.get("agent_status"):
+            st.caption(st.session_state["agent_status"])
+        st.divider()
+        if st.button("Regenerate synthetic data", help="Rebuild rate_overrides.csv and re-run the rules."):
+            ensure_data(force=True)
+            st.session_state.pop("agent_status", None)
+            st.rerun()
+    return choice
+
+
 def render() -> None:
     require_password()
     ensure_data()
-
-    st.title("Rate-Override Exception Monitor")
-    st.caption(
-        "Hospitality internal-audit prototype — **synthetic data only**. "
-        "Flagged exceptions from a transparent rules pipeline, with an optional LLM ranking step."
-    )
+    st.markdown(PAGE_CSS, unsafe_allow_html=True)
+    render_sidebar()
 
     overrides = load_csv(OVERRIDES)
     lead = load_csv(LEAD)
     rules = load_rules()
-
-    for col in ("original_rate", "override_rate", "variance_amount", "variance_pct", "risk_score"):
+    for col in ("original_rate", "override_rate", "variance_amount", "variance_pct", "risk_score", "ai_rank"):
         if col in lead.columns:
             lead[col] = money(lead[col])
     for col in ("original_rate", "override_rate", "variance_pct"):
         if col in overrides.columns:
             overrides[col] = money(overrides[col])
 
-    # Sidebar
-    with st.sidebar:
-        st.header("Pipeline")
-        if st.button("Regenerate synthetic data", help="Rebuild rate_overrides.csv and re-run the rules."):
-            ensure_data(force=True)
-            st.session_state.pop("llm_status", None)
-            st.success("Data regenerated and exceptions re-flagged.")
-            st.rerun()
+    st.title(APP_TITLE)
+    st.caption(APP_BLURB)
 
-        st.subheader("Optional LLM ranking")
-        has_secret_key = _secret("XAI_API_KEY") is not None
-        has_any_key, _, key_source = key_available()
-        st.caption(
-            "Hosted runs default to **mock** unless `XAI_API_KEY` is in Streamlit secrets. "
-            "A Microsoft shop would typically call Azure OpenAI or Copilot Studio inside the tenant instead."
-        )
-        options = ["Mock (deterministic demo notes)", "Real Grok API", "Skip / clear not applied"]
-        # Default to live Grok only when the key is in st.secrets (Cloud or local secrets.toml).
-        # An env-only key still lets the user pick Real; the radio starts on mock so a hosted
-        # app without the secret stays on mock.
-        default_index = 1 if has_secret_key else 0
-        choice = st.radio("LLM mode", options, index=default_index)
-        if choice.startswith("Real") and not has_any_key:
-            st.info("No API key found in secrets or the environment. The run will fall back to mock.")
-        elif choice.startswith("Real") and key_source == "env" and not has_secret_key:
-            st.info("Key found in the local environment; hosted deploys need it in st.secrets.")
-        if st.button("Run LLM step"):
-            if choice.startswith("Skip"):
-                st.session_state["llm_status"] = "LLM step not run."
-            else:
-                mode = "real" if choice.startswith("Real") else "mock"
-                with st.spinner("Running LLM step…"):
-                    st.session_state["llm_status"] = run_llm(mode)
-                st.rerun()
-        if st.session_state.get("llm_status"):
-            st.write(st.session_state["llm_status"])
-
-        st.divider()
-
-    # Population summary
     stamps = pd.to_datetime(overrides["timestamp"])
-    n_high = int((lead["risk_tier"] == "High").sum()) if "risk_tier" in lead.columns else 0
-    n_med = int((lead["risk_tier"] == "Medium").sum()) if "risk_tier" in lead.columns else 0
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Population", f"{len(overrides):,}")
-    c2.metric("Exceptions", f"{len(lead):,}")
-    c3.metric("High / Medium", f"{n_high} / {n_med}")
-    c4.metric("Properties", overrides["property_id"].nunique())
-    c5.metric("Users", overrides["user_id"].nunique())
+    n_high = int((lead["risk_tier"] == "High").sum())
+    n_med = int((lead["risk_tier"] == "Medium").sum())
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Overrides tested", f"{len(overrides):,}")
+    m2.metric("Exceptions", f"{len(lead):,}")
+    m3.metric("High / Medium", f"{n_high} / {n_med}")
+    m4.metric("Properties", overrides["property_id"].nunique())
+    m5.metric("Flagged variance", f"${lead['variance_amount'].sum():,.0f}")
     st.caption(
-        f"Period {stamps.min().date()} through {stamps.max().date()}  ·  "
-        f"Score cutoff {rules['score_threshold']}  ·  "
-        f"High tier at {rules.get('high_tier_threshold', 11)}+"
+        f"{SCOPE_NOTE}  ·  Period {stamps.min().date()} to {stamps.max().date()}  ·  "
+        f"Score cutoff {rules['score_threshold']}, High tier at {rules.get('high_tier_threshold', 11)}+"
     )
 
     tab_exceptions, tab_raw = st.tabs(["Exceptions", "Raw data"])
     with tab_exceptions:
-        _render_exceptions_tab(overrides, lead, rules)
+        render_exceptions_tab(lead, rules)
     with tab_raw:
         render_raw_data(overrides, lead)
 
 
-def _render_exceptions_tab(overrides: pd.DataFrame, lead: pd.DataFrame, rules: dict) -> None:
-    # Rules-fired chart
-    st.subheader("Rules fired")
-    counts = {}
-    for rule in rules["rules"]:
-        rid = rule["id"]
-        counts[f"{rid}"] = int(lead["rules_fired"].fillna("").str.contains(rid, regex=False).sum())
-    chart_df = pd.DataFrame(
-        {
-            "rule": [r["id"] for r in rules["rules"]],
-            "name": [r["name"] for r in rules["rules"]],
-            "exceptions": [counts[r["id"]] for r in rules["rules"]],
-            "points": [r["points"] for r in rules["rules"]],
-        }
-    )
-    left, right = st.columns((2, 1))
-    with left:
-        st.bar_chart(chart_df.set_index("rule")["exceptions"])
-    with right:
-        st.dataframe(
-            chart_df.rename(columns={"rule": "Rule ID", "name": "Rule", "exceptions": "Count", "points": "Points"}),
-            hide_index=True,
-            width='stretch',
-        )
+def render_exceptions_tab(lead: pd.DataFrame, rules: dict) -> None:
+    st.markdown("### Rules fired")
+    st.altair_chart(rules_chart(rules, lead), width="stretch")
 
-    # Filters + table
-    st.subheader("Ranked exceptions")
+    st.markdown("### Ranked exceptions")
     f1, f2, f3, f4 = st.columns(4)
-    properties = ["All"] + sorted(lead["property_id"].dropna().unique().tolist())
-    users = ["All"] + sorted(lead["user_id"].dropna().unique().tolist())
-    tiers = ["All"] + sorted(lead["risk_tier"].dropna().unique().tolist())
-    shifts = ["All"] + sorted(lead["shift"].dropna().unique().tolist())
-    sel_prop = f1.selectbox("Property", properties)
-    sel_user = f2.selectbox("User", users)
-    sel_tier = f3.selectbox("Risk tier", tiers)
-    sel_shift = f4.selectbox("Shift", shifts)
+    sel_prop = f1.selectbox("Property", ["All properties"] + sorted(lead["property_id"].dropna().unique().tolist()), label_visibility="collapsed")
+    sel_user = f2.selectbox("User", ["All users"] + sorted(lead["user_id"].dropna().unique().tolist()), label_visibility="collapsed")
+    sel_tier = f3.selectbox("Risk tier", ["All tiers"] + sorted(lead["risk_tier"].dropna().unique().tolist()), label_visibility="collapsed")
+    sel_shift = f4.selectbox("Shift", ["All shifts"] + sorted(lead["shift"].dropna().unique().tolist()), label_visibility="collapsed")
 
     filtered = lead.copy()
-    if sel_prop != "All":
-        filtered = filtered[filtered["property_id"] == sel_prop]
-    if sel_user != "All":
-        filtered = filtered[filtered["user_id"] == sel_user]
-    if sel_tier != "All":
-        filtered = filtered[filtered["risk_tier"] == sel_tier]
-    if sel_shift != "All":
-        filtered = filtered[filtered["shift"] == sel_shift]
+    for col, value, all_label in (
+        ("property_id", sel_prop, "All properties"),
+        ("user_id", sel_user, "All users"),
+        ("risk_tier", sel_tier, "All tiers"),
+        ("shift", sel_shift, "All shifts"),
+    ):
+        if value != all_label:
+            filtered = filtered[filtered[col] == value]
+    filtered = filtered.reset_index(drop=True)
 
-    display_cols = [
-        c
-        for c in [
-            "rank",
-            "override_id",
-            "property_id",
-            "user_id",
-            "timestamp",
-            "shift",
-            "original_rate",
-            "override_rate",
-            "variance_amount",
-            "variance_pct",
-            "approval_recorded",
-            "user_overrides_last_7_days",
-            "rules_fired",
-            "risk_score",
-            "risk_tier",
-            "llm_rank",
-            "llm_note",
-            "suggested_action",
-        ]
-        if c in filtered.columns
-    ]
-    table = filtered[display_cols].reset_index(drop=True)
-    styled = table.style.apply(style_trigger_cells, axis=None)
-    st.dataframe(
-        styled,
-        hide_index=True,
-        width='stretch',
-        height=360,
-    )
-    st.caption(
-        "Highlight legend: "
-        f"light red (#{HIGHLIGHT_HIGH}) marks a high-weight rule trigger — "
-        "after-hours (timestamp, shift), large variance ($ and %), "
-        "missing approval (approval_recorded), or elevated 7-day volume. "
-        f"Amber (#{HIGHLIGHT_MODERATE}) marks a moderate variance trigger ($ and %)."
-    )
-
-    dl1, dl2 = st.columns(2)
-    with dl1:
-        st.download_button(
-            "Download lead_sheet.csv",
-            data=LEAD.read_bytes() if LEAD.exists() else b"",
-            file_name="lead_sheet.csv",
-            mime="text/csv",
+    if filtered.empty:
+        st.info("No exceptions match the current filters.")
+    else:
+        view = filtered.copy()
+        view["timestamp"] = view["timestamp"].astype(str).str.replace("T", " ").str[:16]
+        view["rules"] = view["rules_fired"].map(lambda v: " · ".join(c.split("_")[0] for c in rule_codes(v)))
+        cols = [c for c, _, _ in TABLE_COLUMNS if c in view.columns]
+        # rules_fired stays in the frame (hidden by column_order) so the Styler can read it.
+        view, formatters = prepare_table(view, FORMATS)
+        styled = (
+            view.style.apply(style_trigger_cells, axis=None)
+            .map(tier_style, subset=["risk_tier"])
+            .format(formatters)
         )
-    with dl2:
+        table_key = "ex_table_" + "|".join([sel_prop, sel_user, sel_tier, sel_shift, str(LEAD.stat().st_mtime_ns)])
+        event = st.dataframe(
+            styled,
+            hide_index=True,
+            width="stretch",
+            height=min(36 * (len(view) + 1) + 3, 440),
+            column_order=cols,
+            column_config={c: st.column_config.Column(label, width=w) for c, label, w in TABLE_COLUMNS if c in view.columns},
+            on_select="rerun",
+            selection_mode="single-row",
+            key=table_key,
+        )
+        st.markdown(legend_html(), unsafe_allow_html=True)
+
+        rows = list((event or {}).get("selection", {}).get("rows", []))
+        selected_id = str(filtered.iloc[rows[0]]["override_id"]) if rows else None
+
+        b1, b2, b3 = st.columns([1.3, 1.3, 4])
+        b1.download_button("Lead sheet (CSV)", data=LEAD.read_bytes(), file_name="lead_sheet.csv", mime="text/csv")
         if EXCEL.exists():
-            st.download_button(
-                "Download lead_sheet.xlsx",
+            b2.download_button(
+                "Workpaper (XLSX)",
                 data=EXCEL.read_bytes(),
                 file_name="lead_sheet.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
-        else:
-            st.caption("Excel workpaper not available (openpyxl was not installed when the lead sheet was built).")
+        reopen = False
+        if selected_id:
+            reopen = b3.button(f"Open detail for {selected_id}", key="open_detail")
+        # A dialog stays open across reruns only if re-called, so open it once per new
+        # selection; the button re-opens it after it has been dismissed.
+        if not selected_id:
+            st.session_state.pop("detail_opened", None)
+        elif reopen or st.session_state.get("detail_opened") != (table_key, selected_id):
+            st.session_state["detail_opened"] = (table_key, selected_id)
+            show_detail(filtered.iloc[rows[0]].to_dict(), rules)
 
-    # Drill-down
-    st.subheader("Exception drill-down")
-    if filtered.empty:
-        st.info("No exceptions match the current filters.")
-        return
-
-    ids = filtered["override_id"].tolist()
-    selected = st.selectbox("Select an override", ids)
-    row = filtered[filtered["override_id"] == selected].iloc[0]
-    src = overrides[overrides["override_id"] == selected]
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Risk score", int(row["risk_score"]) if pd.notna(row["risk_score"]) else "—")
-    k2.metric("Risk tier", str(row["risk_tier"]))
-    k3.metric("Original rate", f"${float(row['original_rate']):,.2f}")
-    k4.metric("Override rate", f"${float(row['override_rate']):,.2f}")
-
-    d1, d2 = st.columns(2)
-    with d1:
-        st.markdown("**Transaction**")
-        st.write(
-            {
-                "override_id": row["override_id"],
-                "property_id": row["property_id"],
-                "user_id": row["user_id"],
-                "timestamp": str(row["timestamp"]),
-                "shift": row["shift"],
-                "original_rate": float(row["original_rate"]),
-                "override_rate": float(row["override_rate"]),
-                "variance_amount": float(row["variance_amount"]),
-                "variance_pct": float(row["variance_pct"]),
-                "approval_recorded": row.get("approval_recorded", ""),
-                "user_overrides_last_7_days": int(row["user_overrides_last_7_days"])
-                if pd.notna(row.get("user_overrides_last_7_days"))
-                else "",
-            }
+    with st.expander("Control tests and thresholds"):
+        fired = lead["rules_fired"].fillna("")
+        table = pd.DataFrame(
+            [
+                {
+                    "Rule": r["id"].split("_")[0],
+                    "Control test": r["name"],
+                    "Points": r["points"],
+                    "Parameters": ", ".join(f"{k} {v}" for k, v in r.get("params", {}).items()) or "—",
+                    "Exceptions": int(fired.str.contains(r["id"], regex=False).sum()),
+                    "What it checks": r.get("description", ""),
+                }
+                for r in rules["rules"]
+            ]
         )
-        if not src.empty:
-            st.caption("Source row from rate_overrides.csv is shown above (joined on override_id).")
-    with d2:
-        st.markdown("**Rules fired**")
-        st.write(str(row.get("rules_fired") or "—"))
-        st.markdown("**Reasons**")
-        st.write(str(row.get("reasons") or "—"))
-        st.markdown("**Suggested action**")
-        st.write(str(row.get("suggested_action") or "—"))
-        st.markdown("**LLM note**")
-        note = row.get("llm_note")
-        if pd.isna(note) or str(note).strip() == "":
-            st.info("No LLM note yet. Use the sidebar to run the mock or real LLM step.")
-        else:
-            st.write(str(note))
-            llm_rank_val = row.get("llm_rank")
-            if pd.notna(llm_rank_val) and str(llm_rank_val).strip() != "":
-                st.caption(f"LLM rank: {int(llm_rank_val) if str(llm_rank_val).replace('.','',1).isdigit() else llm_rank_val}")
+        st.dataframe(table, hide_index=True, width="stretch")
 
 
-if __name__ == "__main__":
-    render()
-else:
-    # Streamlit imports the app as a module
-    render()
+render()

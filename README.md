@@ -4,7 +4,7 @@ Synthetic hospitality (hotel front-desk) rate-override monitoring prototype for 
 
 **All data in this folder is synthetic.** There is no real guest, employee, or client information.
 
-A Microsoft shop would typically run the optional LLM ranking step via **Azure OpenAI** or **Copilot Studio** inside their tenant. This demo calls the public xAI Grok API when a key is provided, and otherwise uses a clearly labelled mock so the rest of the pipeline still runs.
+A Microsoft shop would typically run the optional LLM ranking step via **Azure OpenAI** or **Copilot Studio** inside their tenant. This demo calls a hosted AI model when an API key is provided, and otherwise uses clearly labelled demo notes so the rest of the pipeline still runs.
 
 This repository is prepared for a Streamlit Community Cloud deploy so a reviewer can open the app remotely.
 
@@ -16,7 +16,7 @@ This repository is prepared for a Streamlit Community Cloud deploy so a reviewer
 | `rules.json` | Config-driven rules: names, descriptions, point weights, thresholds |
 | `flag_exceptions.py` | Scores every row, writes `lead_sheet.csv`, `lead_sheet.xlsx` (or `control_test.md`), and a rules log |
 | `llm_rank.py` | Optional LLM ranking/summary on the **already-flagged** subset only |
-| `app.py` | Streamlit review app (summary, rules chart, filters, drill-down, LLM toggle, downloads) |
+| `app.py` | Streamlit review app (metrics, rules chart, ranked exceptions with click-to-open detail, AI ranking mode, downloads, raw data) |
 | `rate_overrides.csv` | Synthetic population (no planted-flag column) |
 | `planted_answer_key.csv` | Answer key of planted high-risk and medium-risk decoy IDs (reviewer use) |
 | `lead_sheet.csv` / `lead_sheet.xlsx` | Ranked exceptions plus a Control Test workpaper sheet |
@@ -38,13 +38,15 @@ python -m pip install -r requirements.txt
 python generate_data.py
 python flag_exceptions.py
 python llm_rank.py --mock-llm          # demo notes, no API key needed
-# python llm_rank.py                   # real Grok call if XAI_API_KEY is set; otherwise skips
-# python llm_rank.py --no-llm          # leave LLM columns blank
+# python llm_rank.py                   # live AI call if XAI_API_KEY is set; otherwise skips
+# python llm_rank.py --no-llm          # leave AI columns blank
 
 streamlit run app.py
 ```
 
-On Streamlit Community Cloud, set `APP_PASSWORD` in the app secrets. The local app skips the password gate (with a visible note) when that secret is absent. The hosted LLM step defaults to **mock** unless `XAI_API_KEY` is also in `st.secrets`.
+On Streamlit Community Cloud, set `APP_PASSWORD` in the app secrets. The local app skips the password gate (with a visible note) when that secret is absent. The hosted AI step defaults to **demo notes** unless `XAI_API_KEY` is also in `st.secrets`.
+
+Dark theme and the viewer-mode toolbar come from `.streamlit/config.toml`, which Streamlit reads from the directory where `streamlit run` is started (the repository root, including on Community Cloud); it applies to both apps. Select a row in the exceptions table to open its detail dialog.
 
 If `rate_overrides.csv` is missing, the app regenerates the synthetic population and re-runs the rules before rendering.
 
@@ -64,12 +66,11 @@ A row is written to the lead sheet when `risk_score` ≥ **6**. Tier is **High**
 
 ## Optional LLM step
 
-- Endpoint: `https://api.x.ai/v1` (OpenAI-compatible chat completions)
+- Endpoint and default model: defined in `llm_rank.py` (OpenAI-compatible chat completions); override the model with `XAI_MODEL`.
 - Key: environment variable `XAI_API_KEY` (or Streamlit secret of the same name). Never hard-coded.
-- Model: `XAI_MODEL` (default `grok-4.3`, listed on https://docs.x.ai/developers/models; override if you want another current chat model such as `grok-4.7`)
 - Logs the exact prompt and raw response under `logs/`. The key is never printed or written to the log.
-- `--mock-llm` writes deterministic notes prefixed with `[MOCK]`.
-- `--no-llm` skips the step. If the key is missing or the API fails in the default (`auto`) mode, the lead sheet is still produced and LLM columns stay blank.
+- `--mock-llm` writes deterministic notes prefixed with `[DEMO]`.
+- `--no-llm` skips the step. If the key is missing or the API fails in the default (`auto`) mode, the lead sheet is still produced and AI columns stay blank.
 
 ## Hosted deploy (prepared, not executed)
 

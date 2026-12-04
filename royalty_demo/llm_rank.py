@@ -45,8 +45,8 @@ def build_prompt(rows: list[dict]) -> str:
                 "reservation system revenue, royalty vs contract, missing or late submission, change vs "
                 "the property's own history) and estimated royalty exposure. Do not invent facts; use "
                 "only the fields provided.",
-        "output": 'Return ONLY valid JSON: {"items": [{"item_id": "F001:2026-01", "llm_rank": 1, '
-                  '"llm_note": "one sentence"}]}. llm_rank 1 is the highest priority; llm_note is a '
+        "output": 'Return ONLY valid JSON: {"items": [{"item_id": "F001:2026-01", "ai_rank": 1, '
+                  '"ai_note": "one sentence"}]}. ai_rank 1 is the highest priority; ai_note is a '
                   "single sentence on why the item warrants review.",
         "exceptions": [_compact(r) for r in rows],
     }, indent=2)
@@ -71,8 +71,8 @@ def mock_notes(rows: list[dict]) -> list[dict]:
             bits.append(f"a risk score of {r['risk_score']}")
         reason = bits[0] if len(bits) == 1 else ", ".join(bits[:-1]) + f", and {bits[-1]}"
         exposure = float(r.get("est_royalty_exposure") or 0)
-        items.append({"item_id": r["item_id"], "llm_rank": i,
-                      "llm_note": f"[MOCK] Ranked {i}: {reason} (estimated royalty exposure ${exposure:,.0f})."})
+        items.append({"item_id": r["item_id"], "ai_rank": i,
+                      "ai_note": f"[DEMO] Ranked {i}: {reason} (estimated royalty exposure ${exposure:,.0f})."})
     return items
 
 
@@ -110,10 +110,10 @@ def parse_items(content: str) -> list[dict]:
         if not iid:
             continue
         try:
-            rank = int(it.get("llm_rank"))
+            rank = int(it.get("ai_rank"))
         except (TypeError, ValueError):
             rank = None
-        out.append({"item_id": iid, "llm_rank": rank, "llm_note": str(it.get("llm_note", "")).strip()})
+        out.append({"item_id": iid, "ai_rank": rank, "ai_note": str(it.get("ai_note", "")).strip()})
     return out
 
 
@@ -124,13 +124,13 @@ def apply_items(rows: list[dict], items: list[dict]) -> list[dict]:
         n = dict(r)
         it = by_id.get(r["item_id"])
         if it:
-            n["llm_rank"] = it["llm_rank"] if it["llm_rank"] is not None else ""
-            n["llm_note"] = it["llm_note"]
+            n["ai_rank"] = it["ai_rank"] if it["ai_rank"] is not None else ""
+            n["ai_note"] = it["ai_note"]
         out.append(n)
 
     def key(r):
         try:
-            return (int(r["llm_rank"]), 0)
+            return (int(r["ai_rank"]), 0)
         except (TypeError, ValueError):
             return (10_000 + int(float(r.get("rank") or 0)), 1)
 
