@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-DEFAULT_MODEL = "grok-4.7"
+DEFAULT_MODEL = "grok-4.3"  # current inexpensive chat model; see https://docs.x.ai/developers/models
 DEFAULT_BASE_URL = "https://api.x.ai/v1"
 KEY_ENV = "XAI_API_KEY"
 MODEL_ENV = "XAI_MODEL"
@@ -115,7 +115,7 @@ def mock_notes(rows: list[dict]) -> list[dict]:
 
 
 def call_grok(prompt: str, *, model: str, base_url: str, api_key: str, timeout: int = 60) -> str:
-    url = base_url.rstrip("/") + "/chat/completions"
+    url = base_url.rstrip("/") + "/chat/completions"  # official Chat Completions path (still supported)
     body = {
         "model": model,
         "temperature": 0,

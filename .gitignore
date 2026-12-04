@@ -1,5 +1,6 @@
 # Local secrets and keys
 .streamlit/secrets.toml
+**/.streamlit/secrets.toml
 .env
 .env.*
 

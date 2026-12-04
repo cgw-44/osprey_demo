@@ -66,7 +66,7 @@ A row is written to the lead sheet when `risk_score` ≥ **6**. Tier is **High**
 
 - Endpoint: `https://api.x.ai/v1` (OpenAI-compatible chat completions)
 - Key: environment variable `XAI_API_KEY` (or Streamlit secret of the same name). Never hard-coded.
-- Model: `XAI_MODEL` (default `grok-4.7`, configurable)
+- Model: `XAI_MODEL` (default `grok-4.3`, listed on https://docs.x.ai/developers/models; override if you want another current chat model such as `grok-4.7`)
 - Logs the exact prompt and raw response under `logs/`. The key is never printed or written to the log.
 - `--mock-llm` writes deterministic notes prefixed with `[MOCK]`.
 - `--no-llm` skips the step. If the key is missing or the API fails in the default (`auto`) mode, the lead sheet is still produced and LLM columns stay blank.

@@ -110,11 +110,6 @@ def key_available() -> tuple[bool, str | None, str]:
     return False, None, "none"
 
 
-def default_llm_is_mock() -> bool:
-    # Hosted default is mock unless the key is in st.secrets (not merely env).
-    return _secret("XAI_API_KEY") is None
-
-
 def run_llm(mode: str) -> str:
     available, key, source = key_available()
     api_key = key if (mode == "real" and available) else None
@@ -289,17 +284,16 @@ def render() -> None:
         st.subheader("Optional LLM ranking")
         has_secret_key = _secret("XAI_API_KEY") is not None
         has_any_key, _, key_source = key_available()
-        mock_default = default_llm_is_mock()
         st.caption(
             "Hosted runs default to **mock** unless `XAI_API_KEY` is in Streamlit secrets. "
             "A Microsoft shop would typically call Azure OpenAI or Copilot Studio inside the tenant instead."
         )
         options = ["Mock (deterministic demo notes)", "Real Grok API", "Skip / clear not applied"]
-        # "Skip" here just does nothing new; real/mock write columns.
-        default_index = 0 if mock_default else 0
-        if has_secret_key:
-            default_index = 1
-        choice = st.radio("LLM mode", options, index=default_index if has_secret_key else 0)
+        # Default to live Grok only when the key is in st.secrets (Cloud or local secrets.toml).
+        # An env-only key still lets the user pick Real; the radio starts on mock so a hosted
+        # app without the secret stays on mock.
+        default_index = 1 if has_secret_key else 0
+        choice = st.radio("LLM mode", options, index=default_index)
         if choice.startswith("Real") and not has_any_key:
             st.info("No API key found in secrets or the environment. The run will fall back to mock.")
         elif choice.startswith("Real") and key_source == "env" and not has_secret_key:
