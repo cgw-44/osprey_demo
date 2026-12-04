@@ -1,4 +1,4 @@
-# Royalty Exception Audit Agent (demo)
+# Royalty Audit Agent (demo)
 
 A second demo in this repository: **franchise fee / royalty calculation exception monitoring** for the
 corporate internal-audit team of a pure franchisor. **All data is synthetic** — no real brand, property,

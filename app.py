@@ -52,9 +52,9 @@ LEAD = ROOT / "lead_sheet.csv"
 EXCEL = ROOT / "lead_sheet.xlsx"
 RULES = ROOT / "rules.json"
 
-APP_TITLE = "Rate-Override Exception Monitor"
+APP_TITLE = "Rate-Override Audit Agent"
 APP_BLURB = (
-    "An audit agent that re-tests every rate override against five control rules, "
+    "Re-tests every rate override against five control rules, "
     "ranks the exceptions, and prepares a lead sheet for reviewer follow-up."
 )
 SCOPE_NOTE = "Synthetic hospitality data only — no client data."

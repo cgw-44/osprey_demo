@@ -1,4 +1,4 @@
-# Rate Override Exception Demo
+# Rate-Override Audit Agent (demo)
 
 Synthetic hospitality (hotel front-desk) rate-override monitoring prototype for an internal-audit walkthrough. Some overrides are legitimate commercial decisions; others combine control gaps that can lead to revenue leakage (after-hours postings, large concessions, missing approvals, concentrated user activity).
 

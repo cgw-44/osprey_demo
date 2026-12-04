@@ -364,7 +364,7 @@ def write_excel(
     # --- Control Test sheet ---
     ws = wb.active
     ws.title = "Control Test"
-    ws["A1"] = "Rate Override Exception Testing — Control Test Workpaper"
+    ws["A1"] = "Rate-Override Audit Agent — Control Test Workpaper"
     ws["A1"].font = font_title
     ws.merge_cells("A1:F1")
     ws["A2"] = "Rate-override exception monitoring demo — synthetic hospitality data only (no client data)"
@@ -677,7 +677,7 @@ def write_control_test_markdown(
     n_high = sum(1 for r in flagged if r["risk_tier"] == "High")
     n_med = sum(1 for r in flagged if r["risk_tier"] == "Medium")
     lines = [
-        "# Rate Override Exception Testing — Control Test Workpaper",
+        "# Rate-Override Audit Agent — Control Test Workpaper",
         "",
         "_Rate-override exception monitoring demo — synthetic hospitality data only (no client data)._",
         "",

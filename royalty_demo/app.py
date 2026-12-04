@@ -61,9 +61,9 @@ FILES = {
     "Contract master": ROOT / "contract_master.csv",
 }
 
-APP_TITLE = "Royalty Exception Monitor"
+APP_TITLE = "Royalty Audit Agent"
 APP_BLURB = (
-    "An audit agent that compares franchisee-reported revenue and royalty with the central "
+    "Compares franchisee-reported revenue and royalty with the central "
     "reservation system (CRS) and the contract master, ranks the exceptions, and prepares a "
     "lead sheet for reviewer follow-up."
 )

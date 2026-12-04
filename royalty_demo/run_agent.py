@@ -393,7 +393,7 @@ def write_excel(flagged, config, path, meta) -> Path | None:
     wb = ox["Workbook"]()
     ws = wb.active
     ws.title = "Control Test"
-    ws["A1"] = "Franchise Royalty Exception Testing — Control Test Workpaper"
+    ws["A1"] = "Royalty Audit Agent — Control Test Workpaper"
     ws["A1"].font = f_title
     ws["A2"] = "Audit agent output — synthetic franchise data only (no client data)"
     ws["A2"].font = Font(name="Calibri", size=10, italic=True, color="666666")
@@ -522,7 +522,7 @@ def write_excel(flagged, config, path, meta) -> Path | None:
 
 def write_control_test_md(flagged, config, path, meta) -> Path:
     counts = rule_counts_of(flagged)
-    lines = ["# Franchise Royalty Exception Testing — Control Test Workpaper", "",
+    lines = ["# Royalty Audit Agent — Control Test Workpaper", "",
              "_Audit agent output — synthetic franchise data only (no client data)._", "",
              f"Population tested: {meta['in_scope']} property-periods; as-of {meta['as_of']}.",
              f"Exceptions: {len(flagged)} (score >= {config['score_threshold']}).", "",
