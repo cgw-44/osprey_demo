@@ -27,6 +27,11 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# A redeploy reruns this script inside a live process. Drop any cached copies of the
+# local helper modules so the imports below load the files from this commit.
+for _name in ("flag_exceptions", "generate_data", "llm_rank"):
+    sys.modules.pop(_name, None)
+
 import flag_exceptions  # noqa: E402
 import generate_data  # noqa: E402
 import llm_rank  # noqa: E402
