@@ -1,4 +1,4 @@
-# Royalty Audit Agent (demo)
+# Royalty Exception Audit Agent (demo)
 
 A second demo in this repository: **franchise fee / royalty calculation exception monitoring** for the
 corporate internal-audit team of a pure franchisor. **All data is synthetic** — no real brand, property,
@@ -72,13 +72,13 @@ streamlit run royalty_demo/app.py
 
 The app has a **Run audit agent** button (period scope and AI ranking mode in the sidebar), ranked exceptions with
 trigger-cell highlighting (deep red = high-weight rule, gold = moderate; contrasting text), a drill-down, a
-**Raw data** tab (merged view with an `on_lead_sheet` marker, plus each source extract), and downloads. Set
-`APP_PASSWORD` in Streamlit secrets to enable the password gate; without it the gate is skipped with a note.
+**Raw data** tab (merged view with an `on_lead_sheet` marker, plus each source extract), and downloads. Set `APP_PASSWORD` in Streamlit secrets to enable the password gate; without it the gate is skipped silently.
 
 ### Optional LLM step
 
 - Endpoint and default model are defined in `llm_rank.py` (OpenAI-compatible); key from `XAI_API_KEY`
   (environment or Streamlit secrets, never hard-coded or logged); override the model with `XAI_MODEL`.
+- Optional `AI_MODEL_LABEL` (environment or Streamlit secrets): a short viewer-facing name shown on the AI Results card as `AI-generated · <label>`. If unset, the card shows only `AI-generated`. This is not taken from `XAI_MODEL`.
 - `--mock-llm` writes clearly labelled `[DEMO]` notes; `--no-llm` skips; with no key the default skips.
 - A Microsoft shop would run this same step through **Azure OpenAI or Copilot Studio inside their own tenant**.
 

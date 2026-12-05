@@ -1,4 +1,4 @@
-# Rate-Override Audit Agent (demo)
+# Rate Override Exception Demo
 
 Synthetic hospitality (hotel front-desk) rate-override monitoring prototype for an internal-audit walkthrough. Some overrides are legitimate commercial decisions; others combine control gaps that can lead to revenue leakage (after-hours postings, large concessions, missing approvals, concentrated user activity).
 
@@ -44,7 +44,7 @@ python llm_rank.py --mock-llm          # demo notes, no API key needed
 streamlit run app.py
 ```
 
-On Streamlit Community Cloud, set `APP_PASSWORD` in the app secrets. The local app skips the password gate (with a visible note) when that secret is absent. The hosted AI step defaults to **demo notes** unless `XAI_API_KEY` is also in `st.secrets`.
+On Streamlit Community Cloud, set `APP_PASSWORD` in the app secrets. The local app skips the password gate silently when that secret is absent. The hosted AI step defaults to **demo notes** unless `XAI_API_KEY` is also in `st.secrets`.
 
 Dark theme and the viewer-mode toolbar come from `.streamlit/config.toml`, which Streamlit reads from the directory where `streamlit run` is started (the repository root, including on Community Cloud); it applies to both apps. Select a row in the exceptions table to open its detail dialog.
 
@@ -68,6 +68,7 @@ A row is written to the lead sheet when `risk_score` ≥ **6**. Tier is **High**
 
 - Endpoint and default model: defined in `llm_rank.py` (OpenAI-compatible chat completions); override the model with `XAI_MODEL`.
 - Key: environment variable `XAI_API_KEY` (or Streamlit secret of the same name). Never hard-coded.
+- Optional `AI_MODEL_LABEL` (environment or Streamlit secret): a short viewer-facing name shown on the AI Results card as `AI-generated · <label>`. If unset, the card shows only `AI-generated`. This is not taken from `XAI_MODEL`.
 - Logs the exact prompt and raw response under `logs/`. The key is never printed or written to the log.
 - `--mock-llm` writes deterministic notes prefixed with `[DEMO]`.
 - `--no-llm` skips the step. If the key is missing or the API fails in the default (`auto`) mode, the lead sheet is still produced and AI columns stay blank.
@@ -77,6 +78,6 @@ A row is written to the lead sheet when `risk_score` ≥ **6**. Tier is **High**
 The app is deploy-ready for Streamlit Community Cloud:
 
 1. Create a Community Cloud app pointed at `app.py` in this repository.
-2. In app secrets, set `APP_PASSWORD` (required for the gate) and optionally `XAI_API_KEY` / `XAI_MODEL`.
+2. In app secrets, set `APP_PASSWORD` (required for the gate) and optionally `XAI_API_KEY` / `XAI_MODEL`. Optionally set `AI_MODEL_LABEL` for the viewer-facing model name on the AI Results card.
 
 Do not commit `.streamlit/secrets.toml` or `.env`.

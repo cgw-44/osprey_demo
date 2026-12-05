@@ -105,7 +105,12 @@ PAGE_CSS = """
         color: #F3F4F6; letter-spacing: -0.02em;}
 .ai-summary-rank-of {font-weight: 600; font-size: 1.05rem; color: #D1D5DB; letter-spacing: 0;}
 .ai-summary-text {font-size: 0.95rem; line-height: 1.45; color: #F3F4F6; margin: 0;}
-.ai-summary-caption {font-size: 0.75rem; color: #9CA3AF; margin: 0.5rem 0 0 0;}
+.ai-summary-caption {font-size: 0.75rem; color: #9CA3AF; margin: 0;}
+.ai-summary-footer {display: flex; justify-content: space-between; align-items: flex-end;
+        gap: 0.75rem; margin-top: 0.55rem;}
+.ai-generated {margin-left: auto; font-size: 0.72rem; color: #9CA3AF; white-space: nowrap;
+        display: inline-flex; align-items: center; gap: 0.2rem;}
+.ai-generated-info {cursor: help; font-size: 0.72rem; line-height: 1;}
 /* Vega/Altair tooltips: keep the key label at the top of a multi-line value. */
 #vg-tooltip-element td.key,
 #vg-tooltip-element tr td:first-child {vertical-align: top;}
@@ -125,10 +130,6 @@ def _secret(name: str) -> str | None:
 def require_password() -> None:
     password = _secret("APP_PASSWORD")
     if not password:
-        st.warning(
-            "No **APP_PASSWORD** in Streamlit secrets \u2014 access gate skipped "
-            "(local / dev mode). Add the secret before hosting this app."
-        )
         return
     if st.session_state.get("authenticated"):
         return
@@ -202,7 +203,7 @@ def run_agent_now(period: str | None, choice: str) -> str:
 # Table styling and detail
 # ---------------------------------------------------------------------------
 TABLE_COLUMNS = [  # (field, header, pixel width)
-    ("rank", "#", 36),
+    ("rank", "Rank ⓘ", 80),
     ("property_id", "Property", 72),
     ("period", "Period", 70),
     ("reported_revenue", "Reported", 76),
@@ -219,6 +220,26 @@ TABLE_COLUMNS = [  # (field, header, pixel width)
     ("risk_tier", "Tier", 64),
     ("rules", "Rules", 130),
 ]
+
+
+RANK_HEADER_HELP = (
+    "Priority order. Set by the AI model when it has run; otherwise by the rules risk score."
+)
+
+
+def lead_column_config(view: pd.DataFrame) -> dict:
+    """Column labels, widths, and the Rank header tooltip for the exceptions table."""
+    config = {}
+    for field, label, width in TABLE_COLUMNS:
+        if field not in view.columns:
+            continue
+        kwargs = {"width": width}
+        if field == "rank":
+            kwargs["help"] = RANK_HEADER_HELP
+        config[field] = st.column_config.Column(label, **kwargs)
+    return config
+
+
 PCT_COLS = ["revenue_variance_pct", "nights_variance_pct", "royalty_variance_pct", "marketing_variance_pct", "history_change_pct"]
 FORMATS = {
     "rank": "{:.0f}",
@@ -361,6 +382,18 @@ def selected_row_index(event) -> int | None:
 
 
 
+
+AI_ATTRIBUTION_TIP = (
+    "Rules flag the exceptions; the AI model ranks them and explains why. Model is configurable."
+)
+
+
+def ai_model_label() -> str | None:
+    """Optional viewer-facing model name from secrets or env; never taken from XAI_MODEL."""
+    text = _secret("AI_MODEL_LABEL") or (os.environ.get("AI_MODEL_LABEL") or "").strip()
+    return text or None
+
+
 def ai_summary_display(note: object) -> tuple[str, bool] | None:
     """Return (display_text, is_sample) for a stored AI note, or None if empty.
 
@@ -445,11 +478,20 @@ def render_ai_summary(row: dict, rank_total: int = 0) -> None:
     caption = (
         '<p class="ai-summary-caption">Sample note (live AI off)</p>' if is_sample else ""
     )
+    model = ai_model_label()
+    attrib = "AI-generated" if not model else f"AI-generated \u00b7 {model}"
+    footer = (
+        '<div class="ai-summary-footer">'
+        f"{caption}"
+        f'<span class="ai-generated">{html.escape(attrib)}'
+        f'<span class="ai-generated-info" title="{html.escape(AI_ATTRIBUTION_TIP)}">\u24d8</span>'
+        "</span></div>"
+    )
     st.markdown(
         '<div class="ai-summary">'
         '<div class="ai-summary-label">AI Results</div>'
         + "".join(fields)
-        + caption
+        + footer
         + "</div>",
         unsafe_allow_html=True,
     )
@@ -640,7 +682,7 @@ def render_exceptions(lead: pd.DataFrame, config: dict) -> None:
             width="stretch",
             height=min(36 * (len(view) + 1) + 3, 440),
             column_order=cols,
-            column_config={c: st.column_config.Column(label, width=w) for c, label, w in TABLE_COLUMNS if c in view.columns},
+            column_config=lead_column_config(view),
             on_select="rerun",
             selection_mode="single-cell",
             key=table_key,
