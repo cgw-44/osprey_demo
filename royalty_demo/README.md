@@ -12,7 +12,7 @@ In the practical internal-audit sense, an *audit agent* is a **re-runnable routi
    revenue and room nights, and the contract master (royalty %, marketing fee %, exclusions, ramp-up terms);
 2. **applies the control tests** in `rules.json` (transparent point-weighted rules, each hit explained);
 3. **optionally calls an LLM** to rank the flagged items and write a one-sentence summary — the step is
-   optional and non-blocking (no key or an API failure leaves the AI columns blank);
+   optional and non-blocking (if there is no key or the API fails, previous AI notes are kept);
 4. **produces a lead sheet** (`lead_sheet.csv` and an Excel workpaper with a Control Test sheet); and
 5. **hands it to a reviewer** (the Streamlit view, or the files).
 
@@ -72,7 +72,7 @@ streamlit run royalty_demo/app.py
 
 The app has a **Run audit agent** button (period scope and AI ranking mode in the sidebar), ranked exceptions with
 trigger-cell highlighting (deep red = high-weight rule, gold = moderate; contrasting text), a drill-down, a
-**Raw data** tab (merged view with an `on_lead_sheet` marker, plus each source extract), and downloads. Set `APP_PASSWORD` in Streamlit secrets to enable the password gate; without it the gate is skipped silently.
+**Raw data** tab (merged view with an `on_lead_sheet` marker, plus each source extract), and downloads. Set `APP_PASSWORD` in Streamlit secrets to enable the password gate; without it the gate is skipped silently. The hosted app caps live AI calls (default 2 per browser session and 20 per day, overridable with `LIVE_AI_SESSION_LIMIT` and `LIVE_AI_DAILY_LIMIT`); when a limit is reached, saved AI notes are kept.
 
 ### Optional LLM step
 

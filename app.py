@@ -30,12 +30,13 @@ if str(ROOT) not in sys.path:
 
 # A redeploy reruns this script inside a live process. Drop any cached copies of the
 # local helper modules so the imports below load the files from this commit.
-for _name in ("flag_exceptions", "generate_data", "llm_rank"):
+for _name in ("flag_exceptions", "generate_data", "llm_rank", "live_ai_limits"):
     sys.modules.pop(_name, None)
 
 import flag_exceptions  # noqa: E402
 import generate_data  # noqa: E402
 import llm_rank  # noqa: E402
+import live_ai_limits  # noqa: E402
 from flag_exceptions import (  # noqa: E402
     HIGHLIGHT_HIGH,
     HIGHLIGHT_HIGH_TEXT,
@@ -120,6 +121,23 @@ def _secret(name: str) -> str | None:
     return text or None
 
 
+def _limit_setting(name: str, default: int) -> int:
+    return live_ai_limits.parse_limit(_secret(name) or os.environ.get(name), default)
+
+
+def claim_live_ai_run() -> bool:
+    """Consume one live-AI slot if the session and daily caps allow it."""
+    session_limit = _limit_setting("LIVE_AI_SESSION_LIMIT", live_ai_limits.DEFAULT_SESSION_LIMIT)
+    daily_limit = _limit_setting("LIVE_AI_DAILY_LIMIT", live_ai_limits.DEFAULT_DAILY_LIMIT)
+    used = int(st.session_state.get("live_ai_run_count") or 0)
+    if live_ai_limits.session_limit_reached(used, session_limit):
+        return False
+    if not live_ai_limits.try_claim_daily(ROOT / "logs", daily_limit):
+        return False
+    st.session_state["live_ai_run_count"] = used + 1
+    return True
+
+
 def require_password() -> None:
     password = _secret("APP_PASSWORD")
     if not password:
@@ -193,11 +211,17 @@ def run_agent(choice: str) -> str:
     if mode == "real" and not available:
         mode = "mock"
         prefix = "No AI key available, so demo notes were used. "
+    limit_hit = False
+    if mode == "real" and not claim_live_ai_run():
+        mode = "off"
+        limit_hit = True
     try:
         res = run_rules()
     except Exception as exc:  # keep the app usable whatever happens
         return f"Rules run failed: {type(exc).__name__}."
     text = f"{prefix}Rules re-run: {res['population']:,} overrides tested, {res['exceptions']} exceptions."
+    if limit_hit:
+        return text + " " + live_ai_limits.LIMIT_STATUS
     if mode == "off":
         return text + " AI step off; previous AI notes kept for still-flagged items."
     try:
