@@ -132,20 +132,21 @@ def require_password() -> None:
     st.stop()
 
 
-def run_rules() -> dict:
+def run_rules(*, preserve_ai: bool = True) -> dict:
     return flag_exceptions.run(
         source_path=OVERRIDES,
         rules_path=RULES,
         lead_path=LEAD,
         excel_path=EXCEL,
         log_dir=ROOT / "logs",
+        preserve_ai=preserve_ai,
     )
 
 
 def ensure_data(force: bool = False) -> None:
     if force or not OVERRIDES.exists():
         generate_data.generate(out_dir=ROOT)
-        run_rules()
+        run_rules(preserve_ai=False)
         return
     if not LEAD.exists():
         run_rules()
@@ -192,7 +193,7 @@ def run_agent(choice: str) -> str:
         return f"Rules run failed: {type(exc).__name__}."
     text = f"{prefix}Rules re-run: {res['population']:,} overrides tested, {res['exceptions']} exceptions."
     if mode == "off":
-        return text + " AI step off."
+        return text + " AI step off; previous AI notes kept for still-flagged items."
     try:
         # 'auto' with a key calls the live model but degrades to blank notes on any API error.
         out = llm_rank.run(
@@ -206,7 +207,7 @@ def run_agent(choice: str) -> str:
     except Exception as exc:
         return text + " AI step failed; notes unchanged."
     if out.get("skipped_reason"):
-        return text + " AI step skipped (live model unavailable); notes left blank."
+        return text + " AI step skipped (live model unavailable); previous AI notes kept."
     kind = "live" if out.get("mode") == "real" else "demo"
     return text + f" AI notes added ({kind}, {out['applied']} items)."
 

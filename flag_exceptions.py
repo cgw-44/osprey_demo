@@ -364,7 +364,7 @@ def write_excel(
     # --- Control Test sheet ---
     ws = wb.active
     ws.title = "Control Test"
-    ws["A1"] = "Rate-Override Audit Agent — Control Test Workpaper"
+    ws["A1"] = "Rate Override Exception Testing — Control Test Workpaper"
     ws["A1"].font = font_title
     ws.merge_cells("A1:F1")
     ws["A2"] = "Rate-override exception monitoring demo — synthetic hospitality data only (no client data)"
@@ -677,7 +677,7 @@ def write_control_test_markdown(
     n_high = sum(1 for r in flagged if r["risk_tier"] == "High")
     n_med = sum(1 for r in flagged if r["risk_tier"] == "Medium")
     lines = [
-        "# Rate-Override Audit Agent — Control Test Workpaper",
+        "# Rate Override Exception Testing — Control Test Workpaper",
         "",
         "_Rate-override exception monitoring demo — synthetic hospitality data only (no client data)._",
         "",
@@ -772,6 +772,52 @@ def write_control_test_markdown(
     return path
 
 
+
+def carry_forward_ai_notes(flagged: list[dict], previous_path: Path, id_field: str) -> list[dict]:
+    """Copy ai_rank / ai_note from the last saved lead sheet onto items still flagged.
+
+    Does not change which rows are flagged. Items that are no longer flagged are
+    dropped with the rest of the new lead sheet; new items stay blank until a
+    Demo or Live AI step writes notes.
+    """
+    previous_path = Path(previous_path)
+    if not flagged or not previous_path.exists():
+        return flagged
+    try:
+        with previous_path.open(encoding="utf-8", newline="") as fh:
+            prior = {str(row.get(id_field, "")).strip(): row for row in csv.DictReader(fh)}
+    except (OSError, csv.Error, UnicodeError):
+        return flagged
+
+    def _blank(value: object) -> bool:
+        text = "" if value is None else str(value).strip()
+        return text == "" or text.lower() in {"nan", "none"}
+
+    for row in flagged:
+        old = prior.get(str(row.get(id_field, "")).strip())
+        if not old:
+            continue
+        if not _blank(old.get("ai_note")):
+            row["ai_note"] = str(old.get("ai_note", "")).strip()
+        if not _blank(old.get("ai_rank")):
+            try:
+                row["ai_rank"] = int(float(str(old["ai_rank"]).strip()))
+            except (TypeError, ValueError):
+                pass
+
+    def sort_key(row: dict) -> tuple[int, int]:
+        try:
+            return (int(row.get("ai_rank")), int(row.get("rank") or 0))
+        except (TypeError, ValueError):
+            return (10_000 + int(row.get("rank") or 0), 0)
+
+    flagged = list(flagged)
+    flagged.sort(key=sort_key)
+    for i, row in enumerate(flagged, start=1):
+        row["rank"] = i
+    return flagged
+
+
 def run(
     *,
     source_path: Path | None = None,
@@ -779,6 +825,7 @@ def run(
     lead_path: Path | None = None,
     excel_path: Path | None = None,
     log_dir: Path | None = None,
+    preserve_ai: bool = True,
 ) -> dict:
     source_path = source_path or (ROOT / "rate_overrides.csv")
     rules_path = rules_path or (ROOT / "rules.json")
@@ -790,7 +837,8 @@ def run(
     config = load_rules(rules_path)
     population = load_overrides(source_path)
     flagged = flag_rows(population, config)
-    # Preserve any existing LLM columns if we are re-flagging an updated source
+    if preserve_ai:
+        flagged = carry_forward_ai_notes(flagged, lead_path, "override_id")
     write_lead_csv(flagged, lead_path)
 
     run_at = datetime.now()

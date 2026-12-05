@@ -142,7 +142,7 @@ def require_password() -> None:
 def ensure_data(force: bool = False) -> None:
     if force or not FILES["CRS revenue"].exists():
         generate_data.generate(ROOT)
-        run_agent.run(data_dir=ROOT, llm="off")
+        run_agent.run(data_dir=ROOT, llm="off", preserve_ai=False)
     elif not LEAD.exists() or not META.exists():
         run_agent.run(data_dir=ROOT, llm="off")
 
@@ -185,9 +185,11 @@ def run_agent_now(period: str | None, choice: str) -> str:
     )
     if llm:
         if llm.get("skipped_reason"):
-            text += " AI step skipped (live model unavailable); notes left blank."
+            text += " AI step skipped (live model unavailable); previous AI notes kept."
         else:
             text += f" AI notes added ({'live' if llm.get('mode') == 'real' else 'demo'}, {llm['applied']} items)."
+    elif mode == "off":
+        text += " AI step off; previous AI notes kept for still-flagged items."
     return text
 
 

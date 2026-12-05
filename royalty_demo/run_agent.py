@@ -393,7 +393,7 @@ def write_excel(flagged, config, path, meta) -> Path | None:
     wb = ox["Workbook"]()
     ws = wb.active
     ws.title = "Control Test"
-    ws["A1"] = "Royalty Audit Agent — Control Test Workpaper"
+    ws["A1"] = "Franchise Royalty Exception Testing — Control Test Workpaper"
     ws["A1"].font = f_title
     ws["A2"] = "Audit agent output — synthetic franchise data only (no client data)"
     ws["A2"].font = Font(name="Calibri", size=10, italic=True, color="666666")
@@ -522,7 +522,7 @@ def write_excel(flagged, config, path, meta) -> Path | None:
 
 def write_control_test_md(flagged, config, path, meta) -> Path:
     counts = rule_counts_of(flagged)
-    lines = ["# Royalty Audit Agent — Control Test Workpaper", "",
+    lines = ["# Franchise Royalty Exception Testing — Control Test Workpaper", "",
              "_Audit agent output — synthetic franchise data only (no client data)._", "",
              f"Population tested: {meta['in_scope']} property-periods; as-of {meta['as_of']}.",
              f"Exceptions: {len(flagged)} (score >= {config['score_threshold']}).", "",
@@ -586,9 +586,56 @@ def write_rules_log(log_dir, config, meta, scored_in_scope, flagged, run_at) -> 
 
 
 # ----------------------------------------------------------------------------- the agent
+
+def carry_forward_ai_notes(flagged: list[dict], previous_path: Path, id_field: str) -> list[dict]:
+    """Copy ai_rank / ai_note from the last saved lead sheet onto items still flagged.
+
+    Does not change which rows are flagged. Items that are no longer flagged are
+    dropped with the rest of the new lead sheet; new items stay blank until a
+    Demo or Live AI step writes notes.
+    """
+    previous_path = Path(previous_path)
+    if not flagged or not previous_path.exists():
+        return flagged
+    try:
+        with previous_path.open(encoding="utf-8", newline="") as fh:
+            prior = {str(row.get(id_field, "")).strip(): row for row in csv.DictReader(fh)}
+    except (OSError, csv.Error, UnicodeError):
+        return flagged
+
+    def _blank(value: object) -> bool:
+        text = "" if value is None else str(value).strip()
+        return text == "" or text.lower() in {"nan", "none"}
+
+    for row in flagged:
+        old = prior.get(str(row.get(id_field, "")).strip())
+        if not old:
+            continue
+        if not _blank(old.get("ai_note")):
+            row["ai_note"] = str(old.get("ai_note", "")).strip()
+        if not _blank(old.get("ai_rank")):
+            try:
+                row["ai_rank"] = int(float(str(old["ai_rank"]).strip()))
+            except (TypeError, ValueError):
+                pass
+
+    def sort_key(row: dict) -> tuple[int, int]:
+        try:
+            return (int(row.get("ai_rank")), int(row.get("rank") or 0))
+        except (TypeError, ValueError):
+            return (10_000 + int(row.get("rank") or 0), 0)
+
+    flagged = list(flagged)
+    flagged.sort(key=sort_key)
+    for i, row in enumerate(flagged, start=1):
+        row["rank"] = i
+    return flagged
+
+
 def run(data_dir: Path | None = None, out_dir: Path | None = None, period: str | None = None,
         as_of: date | None = None, llm: str = "off", api_key: str | None = None,
-        model: str | None = None, rules_path: Path | None = None) -> dict:
+        model: str | None = None, rules_path: Path | None = None,
+        preserve_ai: bool = True) -> dict:
     """One agent run: pull data -> control tests -> (optional LLM) -> lead sheet -> reviewer.
 
     llm: 'off' | 'mock' | 'auto' (real if XAI_API_KEY is set, else skipped) | 'real'.
@@ -607,6 +654,8 @@ def run(data_dir: Path | None = None, out_dir: Path | None = None, period: str |
                                 r["period"], r["property_id"]))
     for i, r in enumerate(flagged, 1):
         r["rank"] = i
+    if preserve_ai:
+        flagged = carry_forward_ai_notes(flagged, out_dir / "lead_sheet.csv", "item_id")
     periods = sorted({r["period"] for r in scored})
     run_at = datetime.now()
     meta = {"run_at": run_at.isoformat(timespec="seconds"), "as_of": as_of.isoformat(), "period": period,
