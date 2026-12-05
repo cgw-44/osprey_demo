@@ -92,15 +92,20 @@ PAGE_CSS = """
 .pill {display: inline-block; padding: 0.05rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
         font-weight: 600;}
 
-/* AI summary callout in the detail dialog (unscoped so it also applies there). */
+
+/* AI Results callout in the detail dialog (unscoped so it also applies there). */
 .ai-summary {background: rgba(232,185,35,0.08); border-left: 3px solid #E8B923;
-        border-radius: 0 6px 6px 0; padding: 0.75rem 1rem; margin: 0 0 1.05rem 0;}
+        border-radius: 0 6px 6px 0; padding: 0.75rem 1rem 0.85rem; margin: 0 0 1.05rem 0;}
 .ai-summary-label {font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em;
-        text-transform: uppercase; color: #E8B923; margin: 0 0 0.4rem 0;}
-.ai-summary-rank {font-weight: 500; letter-spacing: 0.02em; text-transform: none;
-        color: rgba(232,185,35,0.75);}
+        text-transform: uppercase; color: #E8B923; margin: 0 0 0.45rem 0;}
+.ai-summary-field {display: flex; gap: 0.6rem; align-items: baseline; margin: 0.28rem 0 0 0;}
+.ai-summary-field-label {font-size: 0.82rem; font-weight: 600; color: #D1D5DB;
+        min-width: 3.7rem; flex-shrink: 0;}
+.ai-summary-rank-value {font-size: 1.5rem; font-weight: 700; line-height: 1.15;
+        color: #F3F4F6; letter-spacing: -0.02em;}
+.ai-summary-rank-of {font-weight: 600; font-size: 1.05rem; color: #D1D5DB; letter-spacing: 0;}
 .ai-summary-text {font-size: 0.95rem; line-height: 1.45; color: #F3F4F6; margin: 0;}
-.ai-summary-caption {font-size: 0.75rem; color: #9CA3AF; margin: 0.45rem 0 0 0;}
+.ai-summary-caption {font-size: 0.75rem; color: #9CA3AF; margin: 0.5rem 0 0 0;}
 /* Vega/Altair tooltips: keep the key label at the top of a multi-line value. */
 #vg-tooltip-element td.key,
 #vg-tooltip-element tr td:first-child {vertical-align: top;}
@@ -380,35 +385,79 @@ def ai_summary_display(note: object) -> tuple[str, bool] | None:
     return text, is_sample
 
 
-def render_ai_summary(row: dict) -> None:
-    """Highlighted AI-note callout at the top of the detail window, or nothing."""
-    parsed = ai_summary_display(row.get("ai_note"))
-    if parsed is None:
-        return
-    text, is_sample = parsed
-    rank = row.get("ai_rank")
-    rank_html = ""
+
+def parse_ai_rank(value: object) -> int | None:
+    """Return a positive/zero AI rank as int, or None if missing or invalid."""
+    if value is None:
+        return None
     try:
-        if pd.notna(rank):
-            rank_html = f' <span class="ai-summary-rank">· rank {int(rank)}</span>'
+        if pd.isna(value):
+            return None
     except (TypeError, ValueError):
         pass
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none"}:
+        return None
+    try:
+        return int(float(text))
+    except (TypeError, ValueError):
+        return None
+
+
+def ai_rank_total(lead: pd.DataFrame | None, fallback: int | None = None) -> int:
+    """Count items with an AI rank on the lead sheet; otherwise the flagged count."""
+    counted = 0
+    if lead is not None and "ai_rank" in getattr(lead, "columns", []):
+        for value in lead["ai_rank"]:
+            if parse_ai_rank(value) is not None:
+                counted += 1
+    if counted:
+        return counted
+    if fallback is not None:
+        return int(fallback)
+    return 0 if lead is None else int(len(lead))
+
+
+def render_ai_summary(row: dict, rank_total: int = 0) -> None:
+    """Highlighted AI Results callout at the top of the detail window, or nothing."""
+    parsed = ai_summary_display(row.get("ai_note"))
+    text, is_sample = parsed if parsed else (None, False)
+    rank = parse_ai_rank(row.get("ai_rank"))
+    if text is None and rank is None:
+        return
+    fields: list[str] = []
+    if rank is not None:
+        total = rank_total if rank_total else rank
+        fields.append(
+            '<div class="ai-summary-field">'
+            '<span class="ai-summary-field-label">Rank:</span>'
+            f'<span class="ai-summary-rank-value">{rank} '
+            f'<span class="ai-summary-rank-of">of</span> {int(total)}</span>'
+            "</div>"
+        )
+    if text:
+        fields.append(
+            '<div class="ai-summary-field">'
+            '<span class="ai-summary-field-label">Reason:</span>'
+            f'<p class="ai-summary-text">{html.escape(text).replace(chr(10), "<br>")}</p>'
+            "</div>"
+        )
     caption = (
         '<p class="ai-summary-caption">Sample note (live AI off)</p>' if is_sample else ""
     )
     st.markdown(
         '<div class="ai-summary">'
-        f'<div class="ai-summary-label">AI summary{rank_html}</div>'
-        f'<p class="ai-summary-text">{html.escape(text).replace(chr(10), "<br>")}</p>'
-        f"{caption}"
-        "</div>",
+        '<div class="ai-summary-label">AI Results</div>'
+        + "".join(fields)
+        + caption
+        + "</div>",
         unsafe_allow_html=True,
     )
 
 
 @st.dialog("Exception detail", width="large", on_dismiss=_on_dismiss_detail)
-def show_detail(row: dict, config: dict) -> None:
-    render_ai_summary(row)
+def show_detail(row: dict, config: dict, rank_total: int = 0) -> None:
+    render_ai_summary(row, rank_total)
     tier = str(row.get("risk_tier", ""))
     fill = {"High": HIGHLIGHT_HIGH, "Medium": HIGHLIGHT_MODERATE}.get(tier, "CCCCCC")
     fg = highlight_text(fill) if fill in {HIGHLIGHT_HIGH, HIGHLIGHT_MODERATE} else "000000"
@@ -622,7 +671,7 @@ def render_exceptions(lead: pd.DataFrame, config: dict) -> None:
             st.session_state["detail_dismissed"] = None
         if current and st.session_state.get("detail_dismissed") != current:
             st.session_state["detail_current"] = current
-            show_detail(filtered.iloc[idx].to_dict(), config)
+            show_detail(filtered.iloc[idx].to_dict(), config, ai_rank_total(lead, fallback=len(lead)))
 
     with st.expander("Control tests and thresholds"):
         fired = lead["rules_fired"].fillna("")
