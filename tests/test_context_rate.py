@@ -241,6 +241,44 @@ def test_ungrounded_live_note_is_replaced_by_template(tmp_path, monkeypatch):
     assert len(log["context"]["rejected_ungrounded"]) == out["context_applied"]
 
 
+
+def test_template_and_fact_lines_read_cleanly():
+    """Repeat and one-off templates are two plain clauses; fact lines are labeled and unambiguous."""
+    _, _, _, flagged = _flagged()
+    by_id = {r["override_id"]: r for r in flagged}
+    # U114's September large-variance override: the wording Garrett asked to fix.
+    row = next(r for r in flagged if r["user_id"] == "U114" and r["timestamp"].startswith("2026-09"))
+    facts = row["history_facts"]
+    note = fe.history_template_note(facts)
+    assert note == (
+        "This is U114's 2nd of 6 large-variance overrides since June 2026; "
+        "U114 has had at least one in 4 of the last 6 months."
+    )
+    lines = fe.history_fact_lines(facts)
+    assert lines[0].startswith("Ordinal: ")
+    assert any(l.startswith("Months with an occurrence: ") for l in lines)
+    assert any(l.startswith("History window: ") for l in lines)
+    # A November burst includes a separate this-month clause, not stacked into the ordinal.
+    nov = next(r for r in flagged if r["user_id"] == "U114" and r["timestamp"].startswith("2026-11-27"))
+    nov_note = fe.history_template_note(nov["history_facts"])
+    assert "6th of 6" in nov_note and "the 3rd in November 2026" in nov_note
+    assert "; " in nov_note
+    # One-off at a hotspot property names the rank in its own nouns.
+    one = next(r for r in flagged if r["history_facts"]["user_rule_total"] == 1)
+    one_note = fe.history_template_note(one["history_facts"])
+    assert "first " in one_note and "posted one" not in one_note
+    for r in flagged:
+        joined = " ".join(fe.history_fact_lines(r["history_facts"]) + [fe.history_template_note(r["history_facts"])])
+        assert "posted one" not in joined.lower()
+        assert "completing" not in joined.lower()
+        assert "across the period" not in joined.lower()
+        assert L.grounded_context(fe.history_template_note(r["history_facts"]), r, r["history_facts"])
+    # filler phrasing is rejected even when the numbers are grounded
+    assert not L.grounded_context(
+        "U114 posted one large-variance override in September 2026, completing 6 such overrides.",
+        row, facts,
+    )
+
 if __name__ == "__main__":
     import tempfile
     import pytest

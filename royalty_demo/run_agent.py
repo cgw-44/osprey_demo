@@ -17,6 +17,7 @@ uses openpyxl when installed (otherwise a Markdown control-test summary is writt
 from __future__ import annotations
 
 import argparse
+import calendar
 import csv
 import json
 import statistics
@@ -415,6 +416,9 @@ def attach_history(flagged: list[dict], scored: list[dict], config: dict, as_of:
             "window_months": len(window), "type_flagged_months": hits,
             "flagged_months_total": sum(1 for r in own.values() if r["risk_score"] >= cutoff),
             "months_available": len(own), "repeat": hits >= 2, "peer_count": 0,
+            "window_first": min((r["period"] for r in window), default=per),
+            "window_last": max((r["period"] for r in window), default=per),
+            "history_first": min(own), "history_last": max(own),
         }
         if pid in rates and len(rates) > 1:
             pct = _midrank_pct(rates[pid], list(rates.values()))
@@ -432,10 +436,22 @@ def attach_history(flagged: list[dict], scored: list[dict], config: dict, as_of:
         row["context_badge"] = " \u00b7 ".join(badges)
 
 
+def month_label(period: str) -> str:
+    """'2026-10' -> 'October 2026'."""
+    year, mon = period.split("-")
+    return f"{calendar.month_name[int(mon)]} {year}"
+
+
 def _window_phrase(f: dict) -> str:
     if f["window_months"] == CONTEXT_WINDOW_MONTHS:
         return f"the last {CONTEXT_WINDOW_MONTHS} months"
-    return f"the {f['window_months']} month{'s' if f['window_months'] != 1 else ''} available through {f['period']}"
+    return f"the {f['window_months']} month{'s' if f['window_months'] != 1 else ''} available through {month_label(f['period'])}"
+
+
+def _window_bounds(f: dict) -> tuple[str, str]:
+    if "window_first" in f:
+        return f["window_first"], f["window_last"]
+    return shift_period(f["period"], 1 - int(f["window_months"])), f["period"]
 
 
 def _on_time_phrase(f: dict) -> str:
@@ -446,35 +462,51 @@ def _on_time_phrase(f: dict) -> str:
     return f"in the {f['on_time_tier']} of {f['peer_count']} franchises"
 
 
+def _clause_text(line: str) -> str:
+    """Strip an optional 'Label: ' prefix and a trailing period."""
+    rest = line.split(": ", 1)[1] if ": " in line else line
+    return rest.rstrip(".")
+
+
 def history_fact_lines(f: dict) -> list[str]:
-    """Plain-language facts, one per line, most notable first. AI input and basis of the fallback note."""
+    """Labeled, unambiguous facts, most notable first. AI input and basis of the fallback note."""
     pid = f["property_id"]
-    scored = [(3.0 if f["repeat"] else 1.0,
-               f"{pid} was flagged for {f['type_label']} in {f['type_flagged_months']} of {_window_phrase(f)}."),
-              (1.2 if f["flagged_months_total"] >= 2 else 0.5,
-               f"{pid} was flagged in {f['flagged_months_total']} of {f['months_available']} months of available history.")]
+    first, last = _window_bounds(f)
+    scored = [
+        (3.0 if f["repeat"] else 1.0,
+         f"Type flags in window: {pid} has been flagged for {f['type_label']} in "
+         f"{f['type_flagged_months']} of {_window_phrase(f)}."),
+        (1.2 if f["flagged_months_total"] >= 2 else 0.5,
+         f"Flags in available history: {pid} has been flagged in {f['flagged_months_total']} of "
+         f"{f['months_available']} months of available history."),
+    ]
     if "on_time_n" in f:
-        scored.append((2.0 if f["on_time_tier"] == "bottom quartile" else 0.6 if f["on_time_tier"] == "tied for best" else 0.5,
-                       f"{pid} submitted on time in {f['on_time_n']} of {f['on_time_due']} past-due periods "
-                       f"({f['on_time_pct']:.0f}%), {_on_time_phrase(f)} for on-time submission."))
+        scored.append((
+            2.0 if f["on_time_tier"] == "bottom quartile" else 0.6 if f["on_time_tier"] == "tied for best" else 0.5,
+            f"On-time submission: {pid} submitted on time in {f['on_time_n']} of {f['on_time_due']} "
+            f"past-due periods ({f['on_time_pct']:.0f}%), {_on_time_phrase(f)}.",
+        ))
     if "avg_abs_variance_pct" in f:
-        scored.append((0.9 if f["variance_tier"] == "highest quartile" else 0.4,
-                       f"{pid}'s average absolute revenue variance versus CRS is {f['avg_abs_variance_pct']:.1f}%, "
-                       f"in the {f['variance_tier']} of {f['peer_count']} franchises."))
-    return [line for _, line in sorted(scored, key=lambda t: -t[0])]  # stable: ties keep the order above
+        scored.append((
+            0.9 if f["variance_tier"] == "highest quartile" else 0.4,
+            f"Revenue variance: {pid}'s average absolute revenue variance versus CRS is "
+            f"{f['avg_abs_variance_pct']:.1f}%, in the {f['variance_tier']} of {f['peer_count']} franchises.",
+        ))
+    lines = [line for _, line in sorted(scored, key=lambda t: -t[0])]  # stable: ties keep the order above
+    lines.append(f"Window: {month_label(first)} through {month_label(last)} ({f['window_months']} months).")
+    if "history_first" in f:
+        lines.append(
+            f"Available history: {month_label(f['history_first'])} through "
+            f"{month_label(f['history_last'])} ({f['months_available']} months)."
+        )
+    return lines
 
 
 def history_template_note(f: dict) -> str:
-    """Deterministic one-sentence context note built only from the facts (no AI)."""
-    pid = f["property_id"]
-    note = f"{pid} was flagged for {f['type_label']} in {f['type_flagged_months']} of {_window_phrase(f)}"
-    if "on_time_n" in f:
-        note += (f", and is {_on_time_phrase(f)} for on-time submission "
-                 f"({f['on_time_n']} of {f['on_time_due']} past-due periods on time)")
-    if f.get("variance_tier") == "highest quartile":
-        note += (f"; its average absolute revenue variance versus CRS ({f['avg_abs_variance_pct']:.1f}%) is in the "
-                 f"highest quartile of the portfolio")
-    return note + "."
+    """Deterministic one- or two-clause context note built only from the facts (no AI)."""
+    # First two notable facts (skip the trailing window-date lines).
+    clauses = [_clause_text(line) for line in history_fact_lines(f) if not line.startswith(("Window:", "Available history:"))]
+    return "; ".join(clauses[:2]) + "."
 
 
 # ----------------------------------------------------------------------------- outputs

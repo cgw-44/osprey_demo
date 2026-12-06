@@ -137,8 +137,9 @@ def mock_notes(rows: list[dict]) -> list[dict]:
 
 RANK_SYSTEM = "You rank hotel rate-override exceptions for internal audit. Return JSON only."
 CONTEXT_SYSTEM = (
-    "You write one-sentence history notes for hotel rate-override exceptions in an internal audit. "
-    "Use only the facts provided. Return JSON only."
+    "You write a short history note for hotel rate-override exceptions in an internal audit. "
+    "Use only the facts provided. Write one or two plain clauses a reviewer understands on the first read. "
+    "Return JSON only."
 )
 
 
@@ -225,15 +226,21 @@ def build_context_prompt(rows: list[dict]) -> str:
     instructions = {
         "role": "You are assisting an internal-audit review of hotel front-desk rate overrides.",
         "task": (
-            "For each exception, write ONE sentence of history/peer context that states the most "
-            "relevant of the provided facts (repeat pattern, the user's share, the property's rank). "
-            "The facts are listed most notable first: your sentence must state the first fact, and may add one "
-            "more if it reads naturally; "
-            "keep it under 40 words and vary the wording between items. Counts such as 'N of M' refer to "
-            "that one user's overrides, so name the user, and never use the words 'sole', 'only' or 'lone' (they "
-            "can be misread as a claim about the whole period). "
+            "For each exception, write a history/peer context note of one or two plain clauses "
+            "a reviewer gets on the first read. The facts are labeled and listed most notable first. "
+            "When both an Ordinal fact and a Months with an occurrence fact are present, the note must use both, "
+            "in two clauses; you may fold a This month fact into the first clause. "
+            "Otherwise state the first fact and add one more clause only if it is independently useful. "
+            "Use explicit nouns and a labeled ordinal. Style examples (copy each item's own user, counts, "
+            "months and property from its facts, not from these examples): "
+            "\"This is U114's 2nd of 6 large-variance overrides since June 2026; U114 has had at least one in 4 of the last 6 months.\" "
+            "\"This is U115's 3rd of 8 after-hours overrides since June 2026, and the 3rd in November 2026; U115 has had at least one in every month since June 2026.\" "
+            "\"This is U112's first moderate-variance override since June 2026, in July 2026, at property P006, which ranks 2 of 8 by flag rate.\" "
+            "Do not stack two counts in a single clause (no 'N of M ... in X of Y'). "
+            "Do not use filler such as 'posted one', 'completing', or 'across the period in'. "
+            "Name the user. Never use the words 'sole', 'only' or 'lone' (they can be misread as a claim about the whole period). "
             "Use only the facts and exception fields provided. Do not invent or compute new numbers, "
-            "dates, causes or accusations, and do not repeat the exception's own reasons."
+            "dates, causes or accusations, and do not repeat the exception's own reasons. Keep the note under 50 words."
         ),
         "output": (
             'Return ONLY valid JSON: {"items": [{"override_id": "OV0000", "context_note": "one sentence"}]}.'
@@ -286,6 +293,8 @@ def grounded_context(note: str, row: dict, facts: dict) -> bool:
         return False  # must name the user or property it is talking about
     if re.search(r"\b(sole|only|lone)\b", note, re.I):
         return False  # reads as a claim about the whole period rather than this user
+    if re.search(r"\bposted one\b|\bcompleting\b|\bacross the period\b", note, re.I):
+        return False  # stacked or filler wording that is hard to read
     allowed = " ".join(
         history_fact_lines(facts) + [str(row.get("reasons", "")), str(row.get("timestamp", "")), row["override_id"]]
     )

@@ -218,6 +218,38 @@ def test_blank_sheet_template_fallback_and_ungrounded_rejection(tmp_path, monkey
     assert len(log["context"]["rejected_ungrounded"]) == out["context_applied"]
 
 
+
+def test_template_and_fact_lines_read_cleanly(tmp_path):
+    """Templates are one or two plain clauses; fact lines are labeled and do not stack two counts."""
+    flagged = _setup(tmp_path)["flagged"]
+    f009 = next(r for r in flagged if r["item_id"] == "F009:2026-10")
+    note = ra.history_template_note(f009["history_facts"])
+    assert note == (
+        "F009 has been flagged for revenue mismatch in 4 of the last 6 months; "
+        "F009 has been flagged in 4 of 12 months of available history."
+    )
+    lines = ra.history_fact_lines(f009["history_facts"])
+    assert lines[0].startswith("Type flags in window: ")
+    assert any(l.startswith("Window: ") and "May 2026 through October 2026" in l for l in lines)
+    f005 = next(r for r in flagged if r["item_id"] == "F005:2026-10")
+    late = ra.history_template_note(f005["history_facts"])
+    assert "marketing-fee mismatch in 3 of the last 6 months" in late
+    assert "2 of 12 past-due periods" in late
+    assert late.count(";") == 1
+    f027 = next(r for r in flagged if r["item_id"] == "F027:2026-10")
+    rate_note = ra.history_template_note(f027["history_facts"])
+    assert "royalty-rate mismatch in 4 of the last 6 months" in rate_note
+    for r in flagged:
+        joined = " ".join(ra.history_fact_lines(r["history_facts"]) + [ra.history_template_note(r["history_facts"])])
+        assert "posted one" not in joined.lower()
+        assert "completing" not in joined.lower()
+        assert "across the period" not in joined.lower()
+        assert L.grounded_context(ra.history_template_note(r["history_facts"]), r, r["history_facts"])
+    assert not L.grounded_context(
+        "F009 posted one revenue mismatch, completing 4 flags across the period in 4 of 12 months.",
+        f009, f009["history_facts"],
+    )
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-q"]))

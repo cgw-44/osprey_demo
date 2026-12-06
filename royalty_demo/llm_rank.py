@@ -90,8 +90,11 @@ def mock_notes(rows: list[dict]) -> list[dict]:
 
 
 RANK_SYSTEM = "You rank franchise royalty exceptions for internal audit. Return JSON only."
-CONTEXT_SYSTEM = ("You write one-sentence history notes for franchise royalty exceptions in an internal audit. "
-                  "Use only the facts provided. Return JSON only.")
+CONTEXT_SYSTEM = (
+    "You write a short history note for franchise royalty exceptions in an internal audit. "
+    "Use only the facts provided. Write one or two plain clauses a reviewer understands on the first read. "
+    "Return JSON only."
+)
 
 
 def call_grok(prompt: str, *, model: str, base_url: str, api_key: str, timeout: int = 60,
@@ -136,12 +139,18 @@ def build_context_prompt(rows: list[dict]) -> str:
     return json.dumps({
         "role": "You assist an internal-audit review of franchise royalty and marketing-fee remittances "
                 "for a franchisor (data is synthetic).",
-        "task": "For each exception, write ONE sentence of history/peer context that states the most relevant "
-                "of the provided facts (how often it was flagged for the same exception, on-time submission "
-                "standing, variance standing). The facts are listed most notable first: your sentence must state the first "
-                "fact, and may add one more if it reads naturally; keep it under 40 words and vary the wording between items. Use only the facts and exception fields provided. Do not invent "
-                "or compute new numbers, dates, causes or accusations, and do not repeat the exception's own "
-                "reasons.",
+        "task": "For each exception, write a history/peer context note of one or two plain clauses "
+                "a reviewer gets on the first read. The facts are labeled and listed most notable first. "
+                "Use the first fact, and add the next independently useful fact as a second clause "
+                "(for a repeat, that is usually the flags-in-available-history or on-time-submission line). "
+                "Use explicit nouns. Style examples (copy each item's own franchise, counts and months from its facts, "
+                "not from these examples): "
+                "\"F009 has been flagged for revenue mismatch in 4 of the last 6 months; F009 has been flagged in 4 of 12 months of available history.\" "
+                "\"F005 submitted on time in 2 of 12 past-due periods (17%), in the bottom quartile of 28 franchises; F005 has been flagged for marketing-fee mismatch in 3 of the last 6 months.\" "
+                "Do not stack two counts in a single clause (no 'N of M ... in X of Y'). "
+                "Do not use filler such as 'posted one', 'completing', or 'across the period in'. "
+                "Use only the facts and exception fields provided. Do not invent or compute new numbers, dates, "
+                "causes or accusations, and do not repeat the exception's own reasons. Keep the note under 50 words.",
         "output": 'Return ONLY valid JSON: {"items": [{"item_id": "F001:2026-01", "context_note": "one sentence"}]}.',
         "exceptions": items,
     }, indent=2)
@@ -182,6 +191,8 @@ def grounded_context(note: str, row: dict, facts: dict) -> bool:
         return False
     if facts.get("property_id") not in note:
         return False  # must name the franchise it is talking about
+    if re.search(r"\bposted one\b|\bcompleting\b|\bacross the period\b", note, re.I):
+        return False  # stacked or filler wording that is hard to read
     allowed = " ".join(history_fact_lines(facts) + [str(row.get("reasons", "")), str(row.get("period", "")),
                                                     row["item_id"]])
     return _numbers(note) <= _numbers(allowed)

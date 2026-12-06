@@ -372,68 +372,108 @@ def _share_shown(f: dict) -> bool:
     return f["user_rule_total"] >= 2 or f["user_rule_share_pct"] >= 15
 
 
-def _head_clause(f: dict) -> str:
-    noun, user, label = f["rule_noun"], f["user_id"], month_label(f["month"])
-    if f["user_rule_month_total"] == 1:
-        return f"{user} had one {noun} in {label}"
+def _since(f: dict) -> str:
+    return f"since {month_label(f['first_month'])}"
+
+
+def _ordinal_clause(f: dict) -> str:
+    """Labeled ordinal, total and window start: "This is U114's 2nd of 6 large-variance overrides since June 2026"."""
+    user, noun = f["user_id"], f["rule_noun"]
+    if f["user_rule_total"] == 1:
+        return f"This is {user}'s first {noun} {_since(f)}, in {month_label(f['month'])}"
     return (
-        f"This is the {_ordinal(f['user_rule_month_nth'])} {noun} by {user} in {label} "
-        f"({f['user_rule_month_total']} that month)"
+        f"This is {user}'s {_ordinal(f['user_rule_nth'])} of {f['user_rule_total']} "
+        f"{noun}s {_since(f)}"
     )
+
+
+def _month_clause(f: dict) -> str | None:
+    """Month ordinal when the user has more than one of this type in the same month, else None."""
+    if f["user_rule_month_total"] < 2:
+        return None
+    return f"the {_ordinal(f['user_rule_month_nth'])} in {month_label(f['month'])}"
+
+
+def _occurrence_clause(f: dict, *, short: bool = False) -> str:
+    """Months with at least one occurrence, in its own clause (not stacked on the ordinal)."""
+    user, n, hit = f["user_id"], f["n_months"], f["user_rule_months_hit"]
+    noun = "" if short else f" {f['rule_noun']}"
+    if hit == n:
+        return f"{user} has had at least one{noun} in every month {_since(f)}"
+    return f"{user} has had at least one{noun} in {hit} of the last {n} months"
+
+
+def _clause_text(line: str) -> str:
+    """Strip an optional 'Label: ' prefix and a trailing period."""
+    rest = line.split(": ", 1)[1] if ": " in line else line
+    return rest.rstrip(".")
 
 
 def history_fact_lines(facts: dict) -> list[str]:
-    """Plain-language facts, one per line, most notable first. AI input and basis of the fallback note."""
+    """Labeled, unambiguous facts, most notable first. AI input and basis of the fallback note."""
     f, noun, user = facts, facts["rule_noun"], facts["user_id"]
     n = f["n_months"]
-    tail = " (top quartile)" if f["property_top_quartile"] else ""
-    head = f"{_head_clause(f)}."
-    if f["user_rule_total"] >= 2:
-        head = (
-            f"{_head_clause(f)}; across the {n} months of data it is number {f['user_rule_nth']} of "
-            f"{f['user_rule_total']} {noun}s by {user}, posted in {f['user_rule_months_hit']} of {n} months."
-        )
-    share = (
-        f"{user} accounts for {f['user_rule_share_pct']:.0f}% of all {noun}s over the period "
-        f"({f['user_rule_total']} of {f['rule_total']})."
-    )
-    flagged = (
-        f"{user} has {f['user_flagged_total']} flagged exceptions over the period, in "
-        f"{f['user_flagged_months']} of {n} months."
-    )
+    tail = ", top quartile" if f["property_top_quartile"] else ""
+    ordinal = f"Ordinal: {_ordinal_clause(f)}."
     prop = (
-        f"Property {f['property_id']} has {f['property_flagged']} of {f['property_overrides']} overrides flagged "
-        f"({f['property_flag_rate_pct']:.1f}%), rank {f['property_rank']} of {f['property_count']} properties "
-        f"by flag rate{tail}, and was flagged in {f['property_flagged_months']} of {n} months."
+        f"Property: {f['property_id']} ranks {f['property_rank']} of {f['property_count']} "
+        f"by flag rate ({f['property_flag_rate_pct']:.1f}% of overrides flagged{tail})."
     )
-    lines = [head]
-    if _share_shown(f):
-        lines.append(share)
-    if f["user_flagged_total"] >= 2:
-        lines.append(flagged)
-    lines.append(prop)
+    # A single occurrence at a hotspot property: lead with the user, name the property in the same clause.
     if f["user_rule_total"] < 2 and f["property_top_quartile"]:
-        lines = [prop] + [x for x in lines if x != prop]  # a single occurrence: the property is the story
+        ordinal = (
+            f"Ordinal: {_ordinal_clause(f)}, at property {f['property_id']}, "
+            f"which ranks {f['property_rank']} of {f['property_count']} by flag rate."
+        )
+    lines = [ordinal]
+    if f["user_rule_total"] >= 2:
+        lines.append(f"Months with an occurrence: {_occurrence_clause(f)}.")
+    month = _month_clause(f)
+    if month:
+        lines.append(f"This month: This is {month}.")
+    if _share_shown(f):
+        lines.append(
+            f"Share: {user} accounts for {f['user_rule_share_pct']:.0f}% of all {noun}s "
+            f"({f['user_rule_total']} of {f['rule_total']})."
+        )
+    # Skip flagged-exception lines when they just repeat the primary-rule counts.
+    if f["user_flagged_total"] >= 2 and (
+        f["user_flagged_total"] != f["user_rule_total"]
+        or f["user_flagged_months"] != f["user_rule_months_hit"]
+    ):
+        lines.append(f"Flagged exceptions: {user} has {f['user_flagged_total']} flagged exceptions {_since(f)}.")
+        if f["user_flagged_months"] == n:
+            lines.append(
+                f"Months with a flagged exception: {user} has had a flagged exception in every month {_since(f)}."
+            )
+        else:
+            lines.append(
+                f"Months with a flagged exception: {user} has had a flagged exception in "
+                f"{f['user_flagged_months']} of the last {n} months."
+            )
+    if not (f["user_rule_total"] < 2 and f["property_top_quartile"]):
+        lines.append(prop)
     lines.append(
-        f"History covers {n} months, {month_label(f['first_month'])} to {month_label(f['last_month'])}."
+        f"Property months flagged: {f['property_id']} was flagged in "
+        f"{f['property_flagged_months']} of the last {n} months."
+    )
+    lines.append(
+        f"History window: {month_label(f['first_month'])} to {month_label(f['last_month'])} ({n} months)."
     )
     return lines
 
 
 def history_template_note(facts: dict) -> str:
-    """Deterministic one-sentence context note built only from the facts (no AI)."""
-    f, noun, user = facts, facts["rule_noun"], facts["user_id"]
-    note = _head_clause(f)
+    """Deterministic one- or two-clause context note built only from the facts (no AI)."""
+    f = facts
     if f["user_rule_total"] >= 2:
-        note += f", number {f['user_rule_nth']} of {f['user_rule_total']} over the {f['n_months']} months of data"
-    if _share_shown(f):
-        note += f" ({f['user_rule_share_pct']:.0f}% of all {noun}s)"
-    if f["user_flagged_total"] >= 2:
-        note += (f"; {user} has {f['user_flagged_total']} flagged exceptions across {f['user_flagged_months']} "
-                 f"of {f['n_months']} months")
-    note += (f", and {f['property_id']} ranks {f['property_rank']} of {f['property_count']} properties by share "
-             f"of overrides flagged ({f['property_flag_rate_pct']:.1f}%{', top quartile' if f['property_top_quartile'] else ''})")
-    return note + "."
+        note = _ordinal_clause(f)
+        month = _month_clause(f)
+        if month:
+            note += f", and {month}"
+        note += f"; {_occurrence_clause(f, short=True)}"
+        return note + "."
+    return _clause_text(history_fact_lines(f)[0]) + "."
 
 
 def flag_rows(rows: list[dict], config: dict) -> list[dict]:
