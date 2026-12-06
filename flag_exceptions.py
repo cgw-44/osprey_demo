@@ -9,8 +9,10 @@ summary is written instead.
 from __future__ import annotations
 
 import argparse
+import calendar
 import csv
 import json
+import math
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -36,8 +38,14 @@ LEAD_FIELDS = [
     "risk_tier",
     "ai_rank",
     "ai_note",
+    "context_badge",
+    "context_note",
     "suggested_action",
 ]
+
+# The CSV also carries the deterministic history facts (JSON) that feed the optional AI
+# context note. They stay out of the Excel workpaper, which uses LEAD_FIELDS only.
+CSV_FIELDS = LEAD_FIELDS + ["history_facts"]
 
 
 
@@ -212,6 +220,8 @@ def evaluate_row(row: dict, config: dict) -> dict:
         "risk_tier": tier,
         "ai_rank": row.get("ai_rank", ""),
         "ai_note": row.get("ai_note", ""),
+        "context_badge": "",
+        "context_note": "",
         "suggested_action": suggested_action(tier, fired),
         "_fired": fired,
     }
@@ -237,6 +247,195 @@ def suggested_action(tier: str, fired: list[dict]) -> str:
     return "Review for reasonableness and document the disposition."
 
 
+# ---------------------------------------------------------------------------
+# History / peer context (deterministic; the optional AI step only words these facts)
+# ---------------------------------------------------------------------------
+RULE_NOUNS = {
+    "R01_AFTER_HOURS": "after-hours override",
+    "R02_LARGE_VARIANCE": "large-variance override",
+    "R03_MODERATE_VARIANCE": "moderate-variance override",
+    "R04_MISSING_APPROVAL": "missing-approval override",
+    "R05_ELEVATED_USER_VOLUME": "elevated-volume override",
+}
+
+
+def rule_noun(rule_id: str) -> str:
+    return RULE_NOUNS.get(rule_id, rule_id.split("_", 1)[-1].replace("_", " ").lower() + " override")
+
+
+def _ordinal(n: int) -> str:
+    if 10 <= n % 100 <= 20:
+        return f"{n}th"
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _sort_key(row: dict) -> tuple[str, str]:
+    return (row["timestamp"], row["override_id"])
+
+
+def month_label(month: str) -> str:
+    """'2026-11' -> 'November 2026'."""
+    year, mon = month.split("-")
+    return f"{calendar.month_name[int(mon)]} {year}"
+
+
+def history_signals(scored: list[dict], flagged: list[dict]) -> None:
+    """Attach `history_facts` (dict) and `context_badge` to each flagged row, in place.
+
+    Every number comes from the synthetic population itself; history is the months the file holds.
+    - "Overrides" counts are over ALL overrides in the population where the rule fired.
+    - "Flagged" counts are over the lead sheet (exceptions with a score at or above the cutoff).
+    - The item's "primary rule" is the rule on that item the user has hit most often in the period;
+      ties go to the earlier rule in rules.json (so a repeat after-hours poster reads as after-hours).
+      This only picks what the note talks about; rule points and scoring are untouched.
+    - Property flag rate = flagged / all overrides at the property; rank 1 = highest rate.
+    """
+    if not flagged:
+        return
+    stamps = sorted(r["timestamp"] for r in scored)
+    start, end = stamps[0][:10], stamps[-1][:10]
+    months = sorted({r["timestamp"][:7] for r in scored})
+
+    def fired_ids(r: dict) -> list[str]:
+        return [f["id"] for f in r.get("_fired") or []]
+
+    overrides_by_prop = Counter(r["property_id"] for r in scored)
+    flagged_by_prop = Counter(r["property_id"] for r in flagged)
+    props = sorted(overrides_by_prop)
+    rate = {p: flagged_by_prop.get(p, 0) / overrides_by_prop[p] for p in props}
+    top_n = math.ceil(len(props) / 4)
+
+    flagged_by_user: dict[str, list[dict]] = {}
+    for r in flagged:
+        flagged_by_user.setdefault(r["user_id"], []).append(r)
+    rule_rows: dict[str, list[dict]] = {}
+    user_rule_rows: dict[tuple[str, str], list[dict]] = {}
+    for r in sorted(scored, key=_sort_key):
+        for rid in fired_ids(r):
+            rule_rows.setdefault(rid, []).append(r)
+            user_rule_rows.setdefault((r["user_id"], rid), []).append(r)
+
+    for row in flagged:
+        fired = fired_ids(row)
+        if not fired:
+            continue
+        user, prop = row["user_id"], row["property_id"]
+        # Most-repeated rule for this user on this item; ties -> earlier rule (fired is in rules.json order).
+        primary = max(fired, key=lambda rid: (len(user_rule_rows[(user, rid)]), -fired.index(rid)))
+        same = user_rule_rows[(user, primary)]
+        ids = [r["override_id"] for r in same]
+        month = row["timestamp"][:7]
+        same_month = [r for r in same if r["timestamp"][:7] == month]
+        rule_total = len(rule_rows[primary])
+        user_flagged = sorted(flagged_by_user[user], key=_sort_key)
+        rank = 1 + sum(1 for p in props if rate[p] > rate[prop])
+        top_quartile = rate[prop] > 0 and rank <= top_n
+        facts = {
+            "period_start": start,
+            "period_end": end,
+            "n_months": len(months),
+            "first_month": months[0],
+            "last_month": months[-1],
+            "month": month,
+            "primary_rule": primary,
+            "rule_noun": rule_noun(primary),
+            "user_id": user,
+            "user_rule_nth": ids.index(row["override_id"]) + 1,
+            "user_rule_total": len(same),
+            "user_rule_month_nth": [r["override_id"] for r in same_month].index(row["override_id"]) + 1,
+            "user_rule_month_total": len(same_month),
+            "user_rule_months_hit": len({r["timestamp"][:7] for r in same}),
+            "rule_total": rule_total,
+            "user_rule_share_pct": round(100.0 * len(same) / rule_total, 1),
+            "user_flagged_nth": [r["override_id"] for r in user_flagged].index(row["override_id"]) + 1,
+            "user_flagged_total": len(user_flagged),
+            "user_flagged_months": len({r["timestamp"][:7] for r in user_flagged}),
+            "property_id": prop,
+            "property_flagged": flagged_by_prop[prop],
+            "property_overrides": overrides_by_prop[prop],
+            "property_flag_rate_pct": round(100.0 * rate[prop], 1),
+            "property_rank": rank,
+            "property_count": len(props),
+            "property_top_quartile": top_quartile,
+            "property_flagged_months": len({r["timestamp"][:7] for r in flagged if r["property_id"] == prop}),
+            "repeat": ids.index(row["override_id"]) >= 1,
+        }
+        row["history_facts"] = facts
+        row["context_badge"] = " \u00b7 ".join(
+            b for b, on in (("Repeat", facts["repeat"]), ("Top quartile", top_quartile)) if on
+        )
+
+
+def _share_shown(f: dict) -> bool:
+    """The user's share of all such overrides is only worth stating for repeat users or a big share."""
+    return f["user_rule_total"] >= 2 or f["user_rule_share_pct"] >= 15
+
+
+def _head_clause(f: dict) -> str:
+    noun, user, label = f["rule_noun"], f["user_id"], month_label(f["month"])
+    if f["user_rule_month_total"] == 1:
+        return f"{user} had one {noun} in {label}"
+    return (
+        f"This is the {_ordinal(f['user_rule_month_nth'])} {noun} by {user} in {label} "
+        f"({f['user_rule_month_total']} that month)"
+    )
+
+
+def history_fact_lines(facts: dict) -> list[str]:
+    """Plain-language facts, one per line, most notable first. AI input and basis of the fallback note."""
+    f, noun, user = facts, facts["rule_noun"], facts["user_id"]
+    n = f["n_months"]
+    tail = " (top quartile)" if f["property_top_quartile"] else ""
+    head = f"{_head_clause(f)}."
+    if f["user_rule_total"] >= 2:
+        head = (
+            f"{_head_clause(f)}; across the {n} months of data it is number {f['user_rule_nth']} of "
+            f"{f['user_rule_total']} {noun}s by {user}, posted in {f['user_rule_months_hit']} of {n} months."
+        )
+    share = (
+        f"{user} accounts for {f['user_rule_share_pct']:.0f}% of all {noun}s over the period "
+        f"({f['user_rule_total']} of {f['rule_total']})."
+    )
+    flagged = (
+        f"{user} has {f['user_flagged_total']} flagged exceptions over the period, in "
+        f"{f['user_flagged_months']} of {n} months."
+    )
+    prop = (
+        f"Property {f['property_id']} has {f['property_flagged']} of {f['property_overrides']} overrides flagged "
+        f"({f['property_flag_rate_pct']:.1f}%), rank {f['property_rank']} of {f['property_count']} properties "
+        f"by flag rate{tail}, and was flagged in {f['property_flagged_months']} of {n} months."
+    )
+    lines = [head]
+    if _share_shown(f):
+        lines.append(share)
+    if f["user_flagged_total"] >= 2:
+        lines.append(flagged)
+    lines.append(prop)
+    if f["user_rule_total"] < 2 and f["property_top_quartile"]:
+        lines = [prop] + [x for x in lines if x != prop]  # a single occurrence: the property is the story
+    lines.append(
+        f"History covers {n} months, {month_label(f['first_month'])} to {month_label(f['last_month'])}."
+    )
+    return lines
+
+
+def history_template_note(facts: dict) -> str:
+    """Deterministic one-sentence context note built only from the facts (no AI)."""
+    f, noun, user = facts, facts["rule_noun"], facts["user_id"]
+    note = _head_clause(f)
+    if f["user_rule_total"] >= 2:
+        note += f", number {f['user_rule_nth']} of {f['user_rule_total']} over the {f['n_months']} months of data"
+    if _share_shown(f):
+        note += f" ({f['user_rule_share_pct']:.0f}% of all {noun}s)"
+    if f["user_flagged_total"] >= 2:
+        note += (f"; {user} has {f['user_flagged_total']} flagged exceptions across {f['user_flagged_months']} "
+                 f"of {f['n_months']} months")
+    note += (f", and {f['property_id']} ranks {f['property_rank']} of {f['property_count']} properties by share "
+             f"of overrides flagged ({f['property_flag_rate_pct']:.1f}%{', top quartile' if f['property_top_quartile'] else ''})")
+    return note + "."
+
+
 def flag_rows(rows: list[dict], config: dict) -> list[dict]:
     scored = [evaluate_row(row, config) for row in rows]
     threshold = int(config["score_threshold"])
@@ -244,16 +443,20 @@ def flag_rows(rows: list[dict], config: dict) -> list[dict]:
     flagged.sort(key=lambda r: (-r["risk_score"], r["timestamp"], r["override_id"]))
     for i, row in enumerate(flagged, start=1):
         row["rank"] = i
+    history_signals(scored, flagged)
     return flagged
 
 
 def write_lead_csv(flagged: list[dict], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=LEAD_FIELDS, extrasaction="ignore")
+        writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS, extrasaction="ignore")
         writer.writeheader()
         for row in flagged:
-            writer.writerow({k: row.get(k, "") for k in LEAD_FIELDS})
+            out = {k: row.get(k, "") for k in CSV_FIELDS}
+            if isinstance(out["history_facts"], dict):
+                out["history_facts"] = json.dumps(out["history_facts"], separators=(",", ":"))
+            writer.writerow(out)
 
 
 def write_rules_log(
@@ -647,6 +850,8 @@ def write_excel(
         "risk_tier": 12,
         "ai_rank": 10,
         "ai_note": 50,
+        "context_badge": 16,
+        "context_note": 50,
         "suggested_action": 46,
     }
     for col, field in enumerate(LEAD_FIELDS, start=1):
@@ -774,7 +979,7 @@ def write_control_test_markdown(
 
 
 def carry_forward_ai_notes(flagged: list[dict], previous_path: Path, id_field: str) -> list[dict]:
-    """Copy ai_rank / ai_note from the last saved lead sheet onto items still flagged.
+    """Copy ai_rank / ai_note / context_note from the last saved lead sheet onto items still flagged.
 
     Does not change which rows are flagged. Items that are no longer flagged are
     dropped with the rest of the new lead sheet; new items stay blank until a
@@ -799,6 +1004,8 @@ def carry_forward_ai_notes(flagged: list[dict], previous_path: Path, id_field: s
             continue
         if not _blank(old.get("ai_note")):
             row["ai_note"] = str(old.get("ai_note", "")).strip()
+        if not _blank(old.get("context_note")):
+            row["context_note"] = str(old.get("context_note", "")).strip()
         if not _blank(old.get("ai_rank")):
             try:
                 row["ai_rank"] = int(float(str(old["ai_rank"]).strip()))

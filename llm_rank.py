@@ -5,6 +5,13 @@ Calls the xAI Grok API (OpenAI-compatible) only against the lead-sheet subset.
 If no API key is available, the request fails, or --no-llm is set, the lead
 sheet is left unchanged aside from any existing LLM columns.
 
+A second, lighter call writes a one-sentence `context_note` for each flagged item.
+The facts behind it (how often the user and property were flagged, repeats, the
+property's rank in the portfolio) are computed in Python by flag_exceptions.py and
+stored in the lead sheet's `history_facts` column; the model only words them. A note
+that cites a number not in those facts is rejected, and a failed call falls back to a
+template sentence built from the same facts. This step never blocks the ranking step.
+
 A Microsoft shop would typically run this same step via Azure OpenAI or
 Copilot Studio inside their tenant rather than a public xAI endpoint.
 
@@ -17,6 +24,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -31,7 +39,19 @@ MODEL_ENV = "XAI_MODEL"
 BASE_URL_ENV = "XAI_BASE_URL"
 
 # Imported lazily to avoid a circular import at module load in some contexts
-from flag_exceptions import LEAD_FIELDS, write_excel, write_lead_csv, load_overrides, load_rules, parse_ts
+from flag_exceptions import (  # noqa: E402
+    LEAD_FIELDS,
+    history_fact_lines,
+    history_template_note,
+    load_overrides,
+    load_rules,
+    parse_ts,
+    write_excel,
+    write_lead_csv,
+)
+
+DEMO_PREFIX = "[DEMO]"  # canned sample notes (demo mode)
+AUTO_PREFIX = "[AUTO]"  # template note built from the history facts when the AI note is unavailable
 
 
 def _redact(text: str, key: str | None) -> str:
@@ -72,7 +92,8 @@ def build_prompt(rows: list[dict]) -> str:
             "Return ONLY valid JSON with this shape: "
             '{"items": [{"override_id": "OV0000", "ai_rank": 1, "ai_note": "one sentence"}]}. '
             "ai_rank is 1 for the highest-priority item. ai_note must be a single sentence "
-            "summarizing why the item warrants review."
+            "summarizing why the item warrants review. Return exactly one item per exception, with each "
+            "override_id copied exactly as given and every rank from 1 to N used once."
         ),
         "exceptions": compact,
     }
@@ -114,7 +135,22 @@ def mock_notes(rows: list[dict]) -> list[dict]:
     return items
 
 
-def call_grok(prompt: str, *, model: str, base_url: str, api_key: str, timeout: int = 60) -> str:
+RANK_SYSTEM = "You rank hotel rate-override exceptions for internal audit. Return JSON only."
+CONTEXT_SYSTEM = (
+    "You write one-sentence history notes for hotel rate-override exceptions in an internal audit. "
+    "Use only the facts provided. Return JSON only."
+)
+
+
+def call_grok(
+    prompt: str,
+    *,
+    model: str,
+    base_url: str,
+    api_key: str,
+    timeout: int = 60,
+    system: str = RANK_SYSTEM,
+) -> str:
     url = base_url.rstrip("/") + "/chat/completions"  # official Chat Completions path (still supported)
     body = {
         "model": model,
@@ -122,7 +158,7 @@ def call_grok(prompt: str, *, model: str, base_url: str, api_key: str, timeout: 
         "messages": [
             {
                 "role": "system",
-                "content": "You rank hotel rate-override exceptions for internal audit. Return JSON only.",
+                "content": system,
             },
             {"role": "user", "content": prompt},
         ],
@@ -152,6 +188,150 @@ def call_grok(prompt: str, *, model: str, base_url: str, api_key: str, timeout: 
     except (KeyError, IndexError, TypeError) as exc:
         raise RuntimeError(f"Unexpected Grok API response shape: {list(data)[:8]}") from exc
 
+# ---------------------------------------------------------------------------
+# Context note step (second, optional AI call; flagged rows only)
+# ---------------------------------------------------------------------------
+def row_facts(row: dict) -> dict | None:
+    """Parse the deterministic history facts stored on a lead-sheet row, or None."""
+    raw = row.get("history_facts")
+    if isinstance(raw, dict):
+        return raw
+    try:
+        data = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def build_context_prompt(rows: list[dict]) -> str:
+    items = []
+    for row in rows:
+        facts = row_facts(row)
+        if not facts:
+            continue
+        items.append(
+            {
+                "override_id": row["override_id"],
+                "current_exception": {
+                    "property_id": row["property_id"],
+                    "user_id": row["user_id"],
+                    "timestamp": row["timestamp"],
+                    "risk_tier": row["risk_tier"],
+                    "reasons": row["reasons"],
+                },
+                "facts": history_fact_lines(facts),
+            }
+        )
+    instructions = {
+        "role": "You are assisting an internal-audit review of hotel front-desk rate overrides.",
+        "task": (
+            "For each exception, write ONE sentence of history/peer context that states the most "
+            "relevant of the provided facts (repeat pattern, the user's share, the property's rank). "
+            "The facts are listed most notable first: your sentence must state the first fact, and may add one "
+            "more if it reads naturally; "
+            "keep it under 40 words and vary the wording between items. Counts such as 'N of M' refer to "
+            "that one user's overrides, so name the user, and never use the words 'sole', 'only' or 'lone' (they "
+            "can be misread as a claim about the whole period). "
+            "Use only the facts and exception fields provided. Do not invent or compute new numbers, "
+            "dates, causes or accusations, and do not repeat the exception's own reasons."
+        ),
+        "output": (
+            'Return ONLY valid JSON: {"items": [{"override_id": "OV0000", "context_note": "one sentence"}]}.'
+        ),
+        "exceptions": items,
+    }
+    return json.dumps(instructions, indent=2)
+
+
+def parse_context_items(content: str) -> dict[str, str]:
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    data = json.loads(text)
+    items = data["items"] if isinstance(data, dict) else data
+    out: dict[str, str] = {}
+    for item in items:
+        oid = str(item.get("override_id", "")).strip()
+        note = " ".join(str(item.get("context_note", "")).split())
+        if oid and note:
+            out[oid] = note
+    return out
+
+
+_NUM = re.compile(r"(?<![A-Za-z\d.])\d+(?:\.\d+)?")
+
+
+_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10, "twice": 2, "thrice": 3,
+}
+
+
+def _numbers(text: str) -> set[float]:
+    """Digits and spelled-out counts (three, third, twice) found in the text."""
+    found = {float(m) for m in _NUM.findall(text)}
+    found |= {float(_WORDS[w]) for w in re.findall(r"[a-z]+", text.lower()) if w in _WORDS}
+    return found
+
+
+def grounded_context(note: str, row: dict, facts: dict) -> bool:
+    """True if the note is one short sentence and cites no number absent from the facts or exception."""
+    if not note or len(note) > 400 or "\n" in note:
+        return False
+    if facts.get("user_id") not in note and facts.get("property_id") not in note:
+        return False  # must name the user or property it is talking about
+    if re.search(r"\b(sole|only|lone)\b", note, re.I):
+        return False  # reads as a claim about the whole period rather than this user
+    allowed = " ".join(
+        history_fact_lines(facts) + [str(row.get("reasons", "")), str(row.get("timestamp", "")), row["override_id"]]
+    )
+    return _numbers(note) <= _numbers(allowed)
+
+
+def template_note(row: dict) -> str:
+    facts = row_facts(row)
+    return history_template_note(facts) if facts else ""
+
+
+def context_step(rows: list[dict], *, mode: str, model: str, base_url: str, key: str | None) -> dict:
+    """Build context notes for the flagged rows. Never raises.
+
+    Returns {"notes": {id: text} or None, "mode": 'demo'|'live'|'failed'|'none', "prompt", "raw_response",
+    "error", "rejected": [ids], "fallback": [ids]}. A None `notes` means the live call failed outright.
+    """
+    out = {"notes": {}, "mode": "none", "prompt": None, "raw_response": None, "error": None,
+           "rejected": [], "fallback": []}
+    with_facts = [r for r in rows if row_facts(r)]
+    if not with_facts:
+        return out
+    if mode == "mock":
+        out["notes"] = {r["override_id"]: f"{DEMO_PREFIX} {template_note(r)}" for r in with_facts}
+        out["mode"] = "demo"
+        return out
+    out["prompt"] = build_context_prompt(with_facts)
+    try:
+        raw = call_grok(out["prompt"], model=model, base_url=base_url, api_key=key or "", system=CONTEXT_SYSTEM)
+        out["raw_response"] = raw
+        parsed = parse_context_items(raw)
+    except Exception as exc:  # non-blocking by design
+        out.update(notes=None, mode="failed", error=_redact(str(exc), key))
+        return out
+    notes: dict[str, str] = {}
+    for row in with_facts:
+        oid = row["override_id"]
+        note = parsed.get(oid, "")
+        if note and grounded_context(note, row, row_facts(row)):
+            notes[oid] = note
+        else:
+            out["rejected" if note else "fallback"].append(oid)
+            notes[oid] = f"{AUTO_PREFIX} {template_note(row)}"
+    out["notes"], out["mode"] = notes, "live"
+    return out
+
 
 def parse_items(content: str) -> list[dict]:
     text = content.strip()
@@ -179,6 +359,31 @@ def parse_items(content: str) -> list[dict]:
         note = str(item.get("ai_note", "")).strip()
         cleaned.append({"override_id": oid, "ai_rank": rank, "ai_note": note})
     return cleaned
+
+
+def missing_ids(rows: list[dict], items: list[dict]) -> list[str]:
+    """Override ids on the lead sheet that have no usable rank in the model's answer."""
+    ranked = {i["override_id"] for i in items if i.get("ai_rank") is not None}
+    return [r["override_id"] for r in rows if r["override_id"] not in ranked]
+
+
+def repair_items(rows: list[dict], items: list[dict]) -> list[dict]:
+    """Drop ids that are not on the lead sheet or are repeated; give any item still missing the
+    next unused rank (in current rules order) and a blank note, so every row sorts consistently."""
+    known = {r["override_id"] for r in rows}
+    seen: set[str] = set()
+    kept = []
+    for item in items:
+        oid = item["override_id"]
+        if oid in known and oid not in seen and item.get("ai_rank") is not None:
+            seen.add(oid)
+            kept.append(item)
+    taken = {i["ai_rank"] for i in kept}
+    spare = iter(n for n in range(1, len(rows) + 1) if n not in taken)
+    for r in rows:
+        if r["override_id"] not in seen:
+            kept.append({"override_id": r["override_id"], "ai_rank": next(spare), "ai_note": ""})
+    return kept
 
 
 def apply_items(rows: list[dict], items: list[dict]) -> list[dict]:
@@ -261,6 +466,8 @@ def run(
         "mode": mode,
         "model": model,
         "applied": 0,
+        "context_mode": "none",
+        "context_applied": 0,
         "skipped_reason": None,
         "log_path": None,
         "lead_path": lead_path,
@@ -275,7 +482,9 @@ def run(
     prompt = build_prompt(rows)
     raw_response = None
     items = None
+    rank_error = None
     used_mode = mode
+    ctx_mode = "mock" if mode == "mock" else "real"
 
     if mode == "mock":
         items = mock_notes(rows)
@@ -296,49 +505,97 @@ def run(
             raw_response = call_grok(prompt, model=model, base_url=base_url, api_key=key)
             items = parse_items(raw_response)
             used_mode = "real"
+            if missing_ids(rows, items):  # the model mis-keyed or skipped an item: one retry
+                try:
+                    retry_raw = call_grok(prompt, model=model, base_url=base_url, api_key=key)
+                    retry = parse_items(retry_raw)
+                    if len(missing_ids(rows, retry)) < len(missing_ids(rows, items)):
+                        raw_response, items = retry_raw, retry
+                except Exception:
+                    pass
+            items = repair_items(rows, items)
         except Exception as exc:
-            if mode == "auto":
-                result["skipped_reason"] = f"Grok API failed ({exc}); lead-sheet LLM columns left blank."
-                result["mode"] = "skipped"
-                log_payload = {
-                    "run_at": datetime.now().isoformat(timespec="seconds"),
-                    "mode": "real_failed",
-                    "model": model,
-                    "base_url": base_url,
-                    "prompt": prompt,
-                    "raw_response": None,
-                    "error": str(exc),
-                    "item_count": 0,
-                }
-                result["log_path"] = write_llm_log(log_dir, log_payload)
-                return result
-            raise
+            if mode != "auto":
+                raise
+            rank_error = _redact(str(exc), key)
 
-    assert items is not None
-    updated = apply_items(rows, items)
+    # Second, independent AI use: history/peer context notes. Never raises.
+    ctx = context_step(rows, mode=ctx_mode, model=model, base_url=base_url, key=key)
+
+    run_at = datetime.now().isoformat(timespec="seconds")
+    context_log = {
+        "mode": ctx["mode"],
+        "prompt": ctx["prompt"],
+        "raw_response": ctx["raw_response"],
+        "error": ctx["error"],
+        "item_count": len(ctx["notes"] or {}),
+        "rejected_ungrounded": ctx["rejected"],
+        "template_fallback": ctx["fallback"],
+    }
+
+    if items is None and ctx["notes"] is None:
+        # Both live calls failed: leave the lead sheet exactly as it was.
+        result["skipped_reason"] = f"Grok API failed ({rank_error}); lead-sheet LLM columns left blank."
+        result["mode"] = "skipped"
+        result["log_path"] = write_llm_log(
+            log_dir,
+            {
+                "run_at": run_at,
+                "mode": "real_failed",
+                "model": model,
+                "base_url": base_url,
+                "prompt": prompt,
+                "raw_response": None,
+                "error": rank_error,
+                "item_count": 0,
+                "context": context_log,
+            },
+        )
+        return result
+
+    updated = apply_items(rows, items) if items is not None else [dict(r) for r in rows]
+    context_notes = ctx["notes"]
+    if context_notes is None and items is not None:
+        # Live context call failed but ranking worked: fill only blank notes from the facts.
+        context_notes = {
+            r["override_id"]: f"{AUTO_PREFIX} {template_note(r)}"
+            for r in updated
+            if row_facts(r) and not str(r.get("context_note") or "").strip()
+        }
+        context_log["template_fallback"] = sorted(context_notes)
+    for row in updated:
+        note = (context_notes or {}).get(row["override_id"])
+        if note:
+            row["context_note"] = note
     write_lead_csv(updated, lead_path)
     excel_path = refresh_excel(updated, root)
 
     log_payload = {
-        "run_at": datetime.now().isoformat(timespec="seconds"),
-        "mode": used_mode,
+        "run_at": run_at,
+        "mode": used_mode if items is not None else "real_failed",
         "model": model if used_mode == "real" else ("mock" if used_mode == "mock" else model),
         "base_url": base_url if used_mode == "real" else None,
         "prompt": prompt,
         "raw_response": raw_response,
-        "item_count": len(items),
+        "error": rank_error,
+        "item_count": len(items or []),
+        "context": context_log,
     }
     log_path = write_llm_log(log_dir, log_payload)
 
     result.update(
         {
-            "mode": used_mode,
-            "applied": len(items),
+            "mode": used_mode if items is not None else "skipped",
+            "applied": len(items or []),
+            "context_mode": ctx["mode"],
+            "context_applied": len(context_notes or {}),
             "log_path": log_path,
             "excel_path": excel_path,
             "rows": updated,
         }
     )
+    if items is None:
+        result["skipped_reason"] = f"Grok API ranking failed ({rank_error}); ranks and notes left as saved."
     return result
 
 
@@ -390,6 +647,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(f"LLM step mode={result['mode']}  items={result['applied']}  model={result['model']}")
+    print(f"  Context notes: mode={result['context_mode']}  items={result['context_applied']}")
     print(f"  Lead sheet: {result['lead_path']}")
     if result["excel_path"]:
         print(f"  Excel:      {result['excel_path']}")

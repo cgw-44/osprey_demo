@@ -2,7 +2,7 @@
 
 Two Streamlit demos of AI-assisted internal-audit agents for hospitality and franchise review. Rules-based control tests flag exceptions; an optional AI step ranks those flagged items and writes a one-sentence reason; the output is a lead sheet and an Excel workpaper for a reviewer. Each agent can run on demand or on a schedule (for example, monthly).
 
-**All data is synthetic.** There is no real guest, employee, franchisee, property, or client information.
+**All data is synthetic.** There is no real guest, employee, franchisee, property, or client information. The sample data carries history so the context notes have patterns to report: six months of rate overrides (including repeat after-hours and large-discount users and a property hotspot) and twelve months of franchise royalty filings (including a recurring revenue mismatch, a recurring royalty-rate mismatch, and chronically late filers).
 
 ## Live demos
 
@@ -58,3 +58,7 @@ Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` for local us
 The live-AI caps apply only to the Streamlit apps' **Live AI model** mode. When a limit is reached, the app skips the API call, keeps the most recent saved AI results, and shows a short status message. **Demo notes** and **Off** are unaffected. The command-line scripts (`llm_rank.py`, `run_agent.py`) do not use these caps.
 
 The AI step only ranks and explains rows the rules have already flagged; it does not change which items appear on the lead sheet.
+
+### Context notes (second AI use)
+
+A second, lighter AI call writes a one-sentence `context_note` for each flagged item, shown as a **Context:** line in the detail window's AI Results card and summarised by a **Context** badge column in the ranked table (`Repeat`, `Top quartile` / `Bottom quartile`; hover the header for the definitions). The facts behind each note are computed in plain Python from the synthetic data (stored as JSON in the lead sheet's `history_facts` column, not in the Excel workpaper): how often the user, franchise or property was flagged, repeats of the same exception type, and standing against the rest of the portfolio. The model only words those facts; a note that cites a number not in them is rejected. If the call fails or AI is off, the saved note is kept, or a sentence built from the same facts is used. Demo mode writes a `[DEMO]`-tagged sample, and regenerating the data clears the notes. The step is logged with the ranking step and counts as part of the same Live AI run for the caps below. Checks: `python -m pytest tests/test_context_rate.py tests/test_context_royalty.py` (pytest is only needed for the checks, not the apps).

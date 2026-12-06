@@ -47,8 +47,11 @@ LEAD_FIELDS = [
     "history_baseline_revenue", "history_change_pct",
     "est_royalty_exposure",
     "rules_fired", "reasons", "risk_score", "risk_tier",
-    "ai_rank", "ai_note", "suggested_action",
+    "ai_rank", "ai_note", "context_badge", "context_note", "suggested_action",
 ]
+# The CSV also carries the deterministic history facts (JSON) that feed the optional AI context
+# note. They stay out of the Excel workpaper, which uses LEAD_FIELDS only.
+CSV_FIELDS = LEAD_FIELDS + ["history_facts"]
 MONEY_FIELDS = {"reported_revenue", "crs_revenue", "revenue_variance_amt", "royalty_paid",
                 "expected_royalty", "royalty_variance_amt", "marketing_paid",
                 "expected_marketing", "history_baseline_revenue", "est_royalty_exposure"}
@@ -280,7 +283,7 @@ def evaluate_row(row, contract, history, config, rule_params, as_of) -> dict:
         "rules_fired": "|".join(f["id"] for f in fired),
         "reasons": "; ".join(f["reason"] for f in fired),
         "risk_score": score, "risk_tier": tier,
-        "ai_rank": "", "ai_note": "",
+        "ai_rank": "", "ai_note": "", "context_badge": "", "context_note": "",
         "suggested_action": ACTIONS.get(top, "Review for reasonableness and document the disposition."),
     })
     return out
@@ -324,6 +327,156 @@ def score_population(population, contracts, config, as_of) -> list[dict]:
                          config, rule_params, as_of) for r in population]
 
 
+# ----------------------------------------------------------------------------- history / peer context
+# Deterministic facts about each flagged item's history and peer standing. The optional AI step
+# (llm_rank.py) only words these facts; every number comes from the synthetic extracts.
+CONTEXT_WINDOW_MONTHS = 6
+TYPE_LABELS = {
+    "revenue_mismatch": "revenue mismatch",
+    "R03_ROYALTY_RATE_MISMATCH": "royalty-rate mismatch",
+    "R04_MISSING_SUBMISSION": "missing submission",
+    "R05_HISTORY_SPIKE_DROP": "revenue spike/drop",
+    "R06_LATE_SUBMISSION": "late submission",
+    "R07_MARKETING_FEE_MISMATCH": "marketing-fee mismatch",
+    "R08_NIGHTS_MISMATCH": "room-night mismatch",
+}
+
+
+def _midrank_pct(value: float, peers: list[float]) -> float:
+    """Percentile (0-100) of value among peers, counting ties as half. peers includes value once."""
+    lower = sum(1 for p in peers if p < value)
+    equal_others = sum(1 for p in peers if p == value) - 1
+    return 100.0 * (lower + 0.5 * equal_others) / (len(peers) - 1)
+
+
+def _tier(pct: float | None, hi: str, lo: str) -> str:
+    if pct is None:
+        return ""
+    return hi if pct >= 75 else lo if pct <= 25 else "middle half"
+
+
+def _on_time_tier(rate: float, pct: float, best: float) -> str:
+    """Where a franchise sits on on-time submission. Bottom quartile needs a genuinely low rate (< 90%)."""
+    if rate == best:
+        return "tied for best"
+    if pct <= 25 and rate < 0.90:
+        return "bottom quartile"
+    if rate >= 0.90:
+        return "just below the best"
+    return "middle half"
+
+
+def attach_history(flagged: list[dict], scored: list[dict], config: dict, as_of: date) -> None:
+    """Attach `history_facts` (dict) and `context_badge` to each flagged row, in place.
+
+    History is whatever the extracts hold (up to 12 months). The "last 6 months" window ends at the
+    item's own period and only counts months that exist for that franchise. "Flagged" means a score
+    at or above the cutoff, i.e. on the lead sheet if the period were in scope.
+    On-time = submitted with no days late, over periods already past their due date as of the review date.
+    """
+    if not flagged:
+        return
+    cutoff = int(config["score_threshold"])
+    type_of = {r["id"]: (r.get("group") or r["id"]) for r in config["rules"]}
+
+    def types(row: dict) -> set[str]:
+        return {type_of[i] for i in str(row.get("rules_fired") or "").split("|") if i}
+
+    by_prop: dict[str, dict[str, dict]] = {}
+    for r in scored:
+        by_prop.setdefault(r["property_id"], {})[r["period"]] = r
+
+    on_time: dict[str, tuple[int, int]] = {}
+    variance: dict[str, float] = {}
+    for pid, rows in by_prop.items():
+        due = [r for r in rows.values() if as_of > due_date(r["period"])]
+        if due:
+            on_time[pid] = (sum(1 for r in due if r.get("days_late") is not None and float(r["days_late"]) == 0),
+                            len(due))
+        diffs = [abs(float(r["revenue_variance_pct"])) for r in rows.values()
+                 if r.get("revenue_variance_pct") is not None]
+        if diffs:
+            variance[pid] = sum(diffs) / len(diffs)
+    rates = {p: n / d for p, (n, d) in on_time.items()}
+
+    for row in flagged:
+        pid, per = row["property_id"], row["period"]
+        fired = [i for i in str(row.get("rules_fired") or "").split("|") if i]
+        if not fired:
+            continue
+        top = max((r for r in config["rules"] if r["id"] in fired), key=lambda r: int(r["points"]))["id"]
+        key = type_of[top]
+        window = [by_prop[pid][p] for p in (shift_period(per, -i) for i in range(CONTEXT_WINDOW_MONTHS))
+                  if p in by_prop[pid]]
+        hits = sum(1 for r in window if r["risk_score"] >= cutoff and key in types(r))
+        own = by_prop[pid]
+        facts = {
+            "property_id": pid, "period": per, "type_key": key, "type_label": TYPE_LABELS.get(key, key),
+            "window_months": len(window), "type_flagged_months": hits,
+            "flagged_months_total": sum(1 for r in own.values() if r["risk_score"] >= cutoff),
+            "months_available": len(own), "repeat": hits >= 2, "peer_count": 0,
+        }
+        if pid in rates and len(rates) > 1:
+            pct = _midrank_pct(rates[pid], list(rates.values()))
+            facts.update(on_time_n=on_time[pid][0], on_time_due=on_time[pid][1],
+                         on_time_pct=round(100 * rates[pid], 1), on_time_rank_pct=round(pct, 1),
+                         on_time_tier=_on_time_tier(rates[pid], pct, max(rates.values())),
+                         peer_count=len(rates))
+        if pid in variance and len(variance) > 1:
+            pct = _midrank_pct(variance[pid], list(variance.values()))
+            facts.update(avg_abs_variance_pct=round(variance[pid], 1), variance_rank_pct=round(pct, 1),
+                         variance_tier=_tier(pct, "highest quartile", "lowest quartile"))
+        row["history_facts"] = facts
+        badges = [b for b, on in (("Repeat", facts["repeat"]),
+                                  ("Bottom quartile", facts.get("on_time_tier") == "bottom quartile")) if on]
+        row["context_badge"] = " \u00b7 ".join(badges)
+
+
+def _window_phrase(f: dict) -> str:
+    if f["window_months"] == CONTEXT_WINDOW_MONTHS:
+        return f"the last {CONTEXT_WINDOW_MONTHS} months"
+    return f"the {f['window_months']} month{'s' if f['window_months'] != 1 else ''} available through {f['period']}"
+
+
+def _on_time_phrase(f: dict) -> str:
+    if f["on_time_tier"] == "tied for best":
+        return f"tied for the best rate among {f['peer_count']} franchises"
+    if f["on_time_tier"] == "just below the best":
+        return f"just below the best rate among {f['peer_count']} franchises"
+    return f"in the {f['on_time_tier']} of {f['peer_count']} franchises"
+
+
+def history_fact_lines(f: dict) -> list[str]:
+    """Plain-language facts, one per line, most notable first. AI input and basis of the fallback note."""
+    pid = f["property_id"]
+    scored = [(3.0 if f["repeat"] else 1.0,
+               f"{pid} was flagged for {f['type_label']} in {f['type_flagged_months']} of {_window_phrase(f)}."),
+              (1.2 if f["flagged_months_total"] >= 2 else 0.5,
+               f"{pid} was flagged in {f['flagged_months_total']} of {f['months_available']} months of available history.")]
+    if "on_time_n" in f:
+        scored.append((2.0 if f["on_time_tier"] == "bottom quartile" else 0.6 if f["on_time_tier"] == "tied for best" else 0.5,
+                       f"{pid} submitted on time in {f['on_time_n']} of {f['on_time_due']} past-due periods "
+                       f"({f['on_time_pct']:.0f}%), {_on_time_phrase(f)} for on-time submission."))
+    if "avg_abs_variance_pct" in f:
+        scored.append((0.9 if f["variance_tier"] == "highest quartile" else 0.4,
+                       f"{pid}'s average absolute revenue variance versus CRS is {f['avg_abs_variance_pct']:.1f}%, "
+                       f"in the {f['variance_tier']} of {f['peer_count']} franchises."))
+    return [line for _, line in sorted(scored, key=lambda t: -t[0])]  # stable: ties keep the order above
+
+
+def history_template_note(f: dict) -> str:
+    """Deterministic one-sentence context note built only from the facts (no AI)."""
+    pid = f["property_id"]
+    note = f"{pid} was flagged for {f['type_label']} in {f['type_flagged_months']} of {_window_phrase(f)}"
+    if "on_time_n" in f:
+        note += (f", and is {_on_time_phrase(f)} for on-time submission "
+                 f"({f['on_time_n']} of {f['on_time_due']} past-due periods on time)")
+    if f.get("variance_tier") == "highest quartile":
+        note += (f"; its average absolute revenue variance versus CRS ({f['avg_abs_variance_pct']:.1f}%) is in the "
+                 f"highest quartile of the portfolio")
+    return note + "."
+
+
 # ----------------------------------------------------------------------------- outputs
 def fmt(field: str, value):
     if value is None or value == "":
@@ -342,10 +495,13 @@ def write_lead_csv(rows: list[dict], path: Path) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=LEAD_FIELDS, extrasaction="ignore")
+        w = csv.DictWriter(fh, fieldnames=CSV_FIELDS, extrasaction="ignore")
         w.writeheader()
         for r in rows:
-            w.writerow({k: fmt(k, r.get(k, "")) for k in LEAD_FIELDS})
+            out = {k: fmt(k, r.get(k, "")) for k in CSV_FIELDS}
+            if isinstance(out["history_facts"], dict):
+                out["history_facts"] = json.dumps(out["history_facts"], separators=(",", ":"))
+            w.writerow(out)
 
 
 def rule_counts_of(rows: list[dict]) -> Counter:
@@ -504,7 +660,8 @@ def write_excel(flagged, config, path, meta) -> Path | None:
     last = 1 + len(flagged)
     ex.freeze_panes = "C2"
     ex.auto_filter.ref = f"A1:{ox['col'](len(LEAD_FIELDS))}{last}"
-    widths = {"item_id": 14, "reasons": 70, "ai_note": 50, "suggested_action": 50, "rules_fired": 38}
+    widths = {"item_id": 14, "reasons": 70, "ai_note": 50, "context_badge": 16, "context_note": 50,
+              "suggested_action": 50, "rules_fired": 38}
     for c, field in enumerate(LEAD_FIELDS, 1):
         ex.column_dimensions[ox["col"](c)].width = widths.get(field, 14)
     ex.row_dimensions[1].height = 34
@@ -588,7 +745,7 @@ def write_rules_log(log_dir, config, meta, scored_in_scope, flagged, run_at) -> 
 # ----------------------------------------------------------------------------- the agent
 
 def carry_forward_ai_notes(flagged: list[dict], previous_path: Path, id_field: str) -> list[dict]:
-    """Copy ai_rank / ai_note from the last saved lead sheet onto items still flagged.
+    """Copy ai_rank / ai_note / context_note from the last saved lead sheet onto items still flagged.
 
     Does not change which rows are flagged. Items that are no longer flagged are
     dropped with the rest of the new lead sheet; new items stay blank until a
@@ -613,6 +770,8 @@ def carry_forward_ai_notes(flagged: list[dict], previous_path: Path, id_field: s
             continue
         if not _blank(old.get("ai_note")):
             row["ai_note"] = str(old.get("ai_note", "")).strip()
+        if not _blank(old.get("context_note")):
+            row["context_note"] = str(old.get("context_note", "")).strip()
         if not _blank(old.get("ai_rank")):
             try:
                 row["ai_rank"] = int(float(str(old["ai_rank"]).strip()))
@@ -654,6 +813,7 @@ def run(data_dir: Path | None = None, out_dir: Path | None = None, period: str |
                                 r["period"], r["property_id"]))
     for i, r in enumerate(flagged, 1):
         r["rank"] = i
+    attach_history(flagged, scored, config, as_of)
     if preserve_ai:
         flagged = carry_forward_ai_notes(flagged, out_dir / "lead_sheet.csv", "item_id")
     periods = sorted({r["period"] for r in scored})
@@ -671,7 +831,7 @@ def run(data_dir: Path | None = None, out_dir: Path | None = None, period: str |
             import llm_rank
             llm_result = llm_rank.run(lead_path=paths["lead"], mode=llm, api_key=api_key,
                                       model=model, log_dir=out_dir / "logs")
-            if llm_result.get("applied"):
+            if llm_result.get("applied") or llm_result.get("context_applied"):
                 refresh_outputs(out_dir, rules_path)
         except Exception as exc:  # non-blocking by design
             llm_result = {"mode": "skipped", "applied": 0, "skipped_reason": f"LLM step failed: {exc}"}
@@ -711,6 +871,8 @@ def main(argv: list[str] | None = None) -> int:
     llm = res["llm"]
     if llm is not None:
         print("  LLM step:   " + (llm.get("skipped_reason") or f"mode={llm['mode']} items={llm['applied']}"))
+        if llm.get("context_applied"):
+            print(f"  Context:    mode={llm['context_mode']} notes={llm['context_applied']}")
     for r in flagged[:5]:
         print(f"    {r['rank']:>2}. {r['item_id']}  {r['risk_tier']:6s} score={r['risk_score']}  "
               f"exposure=${float(r.get('est_royalty_exposure') or 0):,.0f}  {r['rules_fired']}")

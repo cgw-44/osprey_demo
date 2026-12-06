@@ -11,6 +11,8 @@ Writes three monthly extracts (a pure-franchisor scenario) plus an answer key:
 All data is fictitious. No real brand, property, or franchisee is used.
 A missing submission is modelled as a property-period with CRS activity but no row
 in franchisee_reported_revenue.csv.
+Five franchises carry recurring patterns (revenue mismatch, royalty-rate mismatch and three late filers)
+so the history/context notes have real repeats to report.
 """
 
 from __future__ import annotations
@@ -175,15 +177,53 @@ def generate_rows(seed: int = SEED):
         key_rows.append({"property_id": pid, "period": per, "plant_type": ptype,
                          "expected_outcome": outcome, "notes": text})
 
+    # ---- Recurring patterns (five franchises held out of the one-off pool) ----
+    chronic = rng.sample(normal_pool, 5)
+    normal_pool = [p for p in normal_pool if p not in chronic]
+    used.update({p: list(range(N_PERIODS)) for p in chronic})  # keep one-off plants off these franchises
+    rev_mismatch_fr, rate_fr, late_fr, late2_fr, late3_fr = chronic
+
+    # Chronic revenue mismatch: reported 11-17% below CRS in 4 of the last 6 months (royalty follows reported).
+    for idx in (6, 7, 9, 11):
+        prop, c, r = by_id[rev_mismatch_fr], crs[(rev_mismatch_fr, periods[idx])], rep[(rev_mismatch_fr, periods[idx])]
+        r["reported_room_revenue"] = round(c["crs_room_revenue"] * (1 - rng.uniform(0.11, 0.17)), 2)
+        recompute_fees(prop, r)
+        note(rev_mismatch_fr, periods[idx], "chronic_revenue_mismatch", "Medium",
+             "Recurring: reported revenue 11-17% below CRS in 4 of the last 6 months; royalty consistent with reported.")
+
+    # Recurring royalty-rate mismatch: paid about 1 point under the contract rate in 4 of the last 6 months.
+    for idx in (7, 8, 10, 11):
+        prop, r = by_id[rate_fr], rep[(rate_fr, periods[idx])]
+        recompute_fees(prop, r, rate=prop["royalty_rate"] - rng.uniform(0.008, 0.012))
+        note(rate_fr, periods[idx], "recurring_royalty_rate_mismatch", "Medium",
+             "Recurring: royalty paid about 1 point below the contract rate in 4 of the last 6 months.")
+
+    # Chronic late submitter: more than 5 days late in 10 of 12 months; marketing fee also short in 3 of them
+    # (late + short fee = 5 points, the flag cutoff). Two milder late filers fill out the bottom of the portfolio.
+    def make_late(pid: str, idxs: tuple, short_fee: tuple = (), kind: str = "chronic_late_submitter") -> None:
+        for idx in idxs:
+            per = periods[idx]
+            r = rep[(pid, per)]
+            r["submission_date"] = (due_date(per) + timedelta(days=rng.randint(8, 24))).isoformat()
+            if idx in short_fee:
+                recompute_fees(by_id[pid], r, mkt=by_id[pid]["marketing_fee_pct"] - 0.006)
+                note(pid, per, kind, "Medium", "Late (8-24 days) and marketing fee about 0.6 point short of contract.")
+            else:
+                note(pid, per, kind, "Not flagged", "Late (8-24 days) but amounts are correct; late alone is under the cutoff.")
+
+    make_late(late_fr, (0, 1, 3, 4, 6, 7, 8, 9, 10, 11), short_fee=(7, 9, 11))
+    make_late(late2_fr, (1, 3, 5, 6, 8, 10), kind="repeat_late_submitter")
+    make_late(late3_fr, (2, 5, 8, 10), kind="repeat_late_submitter")
+
     # ---- High: missing submissions (no franchisee row at all) ----
-    for _ in range(3):
+    for _ in range(2):
         pid, per = pick(normal_pool)
         del rep[(pid, per)]
         note(pid, per, "missing_submission", "High",
              "No franchisee submission for a period past due; CRS shows room activity.")
 
     # ---- High: under-reported revenue AND royalty paid at a lower rate ----
-    for _ in range(3):
+    for _ in range(1):
         pid, per = pick(normal_pool)
         prop, c, r = by_id[pid], crs[(pid, per)], rep[(pid, per)]
         r["reported_room_revenue"] = round(c["crs_room_revenue"] * (1 - rng.uniform(0.14, 0.24)), 2)
@@ -192,12 +232,7 @@ def generate_rows(seed: int = SEED):
         note(pid, per, "underreport_and_underpay", "High",
              "Reported revenue and nights well below CRS, and royalty paid at a rate below contract.")
 
-    # ---- Medium: royalty does not match contract (one of each cause) ----
-    pid, per = pick(normal_pool)
-    prop, r = by_id[pid], rep[(pid, per)]
-    recompute_fees(prop, r, rate=prop["royalty_rate"] - 0.010)
-    note(pid, per, "royalty_wrong_rate", "Medium", "Royalty paid at 1.0 point below the contract rate.")
-
+    # ---- Medium: royalty does not match contract (one-off causes) ----
     pid, per = pick(normal_pool)
     prop, r = by_id[pid], rep[(pid, per)]
     r["royalty_paid"] = round(prop["royalty_rate"] * r["reported_room_revenue"] * 0.92, 2)
@@ -214,17 +249,8 @@ def generate_rows(seed: int = SEED):
     note(expired["property_id"], per, "ramp_up_discount_expired", "Medium",
          f"Franchisee still taking the 50% ramp-up discount; ramp-up ended {expired['ramp_up_end_period']}.")
 
-    # ---- Medium: revenue mismatch only (royalty consistent with what was reported) ----
-    for sign, lo, hi in ((-1, 0.12, 0.18), (+1, 0.11, 0.16)):
-        pid, per = pick(normal_pool)
-        prop, c, r = by_id[pid], crs[(pid, per)], rep[(pid, per)]
-        r["reported_room_revenue"] = round(c["crs_room_revenue"] * (1 + sign * rng.uniform(lo, hi)), 2)
-        recompute_fees(prop, r)
-        note(pid, per, "revenue_mismatch_under" if sign < 0 else "revenue_mismatch_over", "Medium",
-             "Reported revenue differs from CRS by more than 10%; royalty consistent with reported figure.")
-
     # ---- Medium: spike / drop vs own history (reported tracks CRS, so only history rule fires) ----
-    for factor, ptype in ((1.75, "history_spike"), (0.50, "history_drop"), (0.55, "history_drop")):
+    for factor, ptype in ((1.75, "history_spike"), (0.50, "history_drop")):
         pid, per = pick(normal_pool)
         prop = by_id[pid]
         c = crs[(pid, per)]

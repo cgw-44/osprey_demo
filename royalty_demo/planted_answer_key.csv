@@ -1,31 +1,52 @@
 property_id,period,plant_type,expected_outcome,notes
-F005,2026-04,missing_submission,High,No franchisee submission for a period past due; CRS shows room activity.
-F007,2026-03,missing_submission,High,No franchisee submission for a period past due; CRS shows room activity.
-F009,2026-06,missing_submission,High,No franchisee submission for a period past due; CRS shows room activity.
-F007,2026-05,underreport_and_underpay,High,"Reported revenue and nights well below CRS, and royalty paid at a rate below contract."
-F008,2026-10,underreport_and_underpay,High,"Reported revenue and nights well below CRS, and royalty paid at a rate below contract."
-F014,2026-06,underreport_and_underpay,High,"Reported revenue and nights well below CRS, and royalty paid at a rate below contract."
-F014,2026-10,exclusion_not_in_contract,Medium,Franchisee deducted 8% of revenue as an exclusion that is not in the contract.
-F022,2026-08,history_drop,Medium,Revenue moved -45% vs the property's own prior months in both CRS and reported figures.
-F024,2026-03,history_drop,Medium,Revenue moved -50% vs the property's own prior months in both CRS and reported figures.
-F011,2026-03,history_spike,Medium,Revenue moved +75% vs the property's own prior months in both CRS and reported figures.
+F008,2026-05,missing_submission,High,No franchisee submission for a period past due; CRS shows room activity.
+F026,2026-04,missing_submission,High,No franchisee submission for a period past due; CRS shows room activity.
+F013,2026-08,underreport_and_underpay,High,"Reported revenue and nights well below CRS, and royalty paid at a rate below contract."
+F005,2026-06,chronic_late_submitter,Medium,Late (8-24 days) and marketing fee about 0.6 point short of contract.
+F005,2026-08,chronic_late_submitter,Medium,Late (8-24 days) and marketing fee about 0.6 point short of contract.
+F005,2026-10,chronic_late_submitter,Medium,Late (8-24 days) and marketing fee about 0.6 point short of contract.
+F009,2026-05,chronic_revenue_mismatch,Medium,Recurring: reported revenue 11-17% below CRS in 4 of the last 6 months; royalty consistent with reported.
+F009,2026-06,chronic_revenue_mismatch,Medium,Recurring: reported revenue 11-17% below CRS in 4 of the last 6 months; royalty consistent with reported.
+F009,2026-08,chronic_revenue_mismatch,Medium,Recurring: reported revenue 11-17% below CRS in 4 of the last 6 months; royalty consistent with reported.
+F009,2026-10,chronic_revenue_mismatch,Medium,Recurring: reported revenue 11-17% below CRS in 4 of the last 6 months; royalty consistent with reported.
+F006,2026-06,exclusion_not_in_contract,Medium,Franchisee deducted 8% of revenue as an exclusion that is not in the contract.
+F011,2026-05,history_drop,Medium,Revenue moved -50% vs the property's own prior months in both CRS and reported figures.
+F015,2026-04,history_spike,Medium,Revenue moved +75% vs the property's own prior months in both CRS and reported figures.
 F018,2026-07,ramp_up_discount_expired,Medium,Franchisee still taking the 50% ramp-up discount; ramp-up ended 2026-02.
-F020,2026-10,revenue_mismatch_over,Medium,Reported revenue differs from CRS by more than 10%; royalty consistent with reported figure.
-F017,2026-03,revenue_mismatch_under,Medium,Reported revenue differs from CRS by more than 10%; royalty consistent with reported figure.
-F022,2026-03,royalty_wrong_rate,Medium,Royalty paid at 1.0 point below the contract rate.
-F016,2026-09,correct_exclusion_applied,Not flagged,Contract excludes 5.0% long-stay revenue; royalty correctly computed on net base.
-F019,2026-06,correct_exclusion_applied,Not flagged,Contract excludes 8.1% long-stay revenue; royalty correctly computed on net base.
+F027,2026-06,recurring_royalty_rate_mismatch,Medium,Recurring: royalty paid about 1 point below the contract rate in 4 of the last 6 months.
+F027,2026-07,recurring_royalty_rate_mismatch,Medium,Recurring: royalty paid about 1 point below the contract rate in 4 of the last 6 months.
+F027,2026-09,recurring_royalty_rate_mismatch,Medium,Recurring: royalty paid about 1 point below the contract rate in 4 of the last 6 months.
+F027,2026-10,recurring_royalty_rate_mismatch,Medium,Recurring: royalty paid about 1 point below the contract rate in 4 of the last 6 months.
+F005,2025-11,chronic_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F005,2025-12,chronic_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F005,2026-02,chronic_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F005,2026-03,chronic_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F005,2026-05,chronic_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F005,2026-07,chronic_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F005,2026-09,chronic_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F016,2026-06,correct_exclusion_applied,Not flagged,Contract excludes 5.0% long-stay revenue; royalty correctly computed on net base.
+F019,2026-03,correct_exclusion_applied,Not flagged,Contract excludes 8.1% long-stay revenue; royalty correctly computed on net base.
 F001,2026-02,correct_ramp_up_applied,Not flagged,50% ramp-up discount in effect through 2026-04; royalty correctly discounted.
 F012,2026-02,correct_ramp_up_applied,Not flagged,50% ramp-up discount in effect through 2026-06; royalty correctly discounted.
-F005,2026-10,decoy_late_and_moderate_mismatch,Not flagged,Late by 9 days and revenue 7% below CRS; two low-weight signals still under the cutoff.
-F005,2026-07,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
-F006,2026-06,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
-F006,2026-07,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
-F007,2026-07,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
-F005,2026-03,decoy_marketing_fee_short,Not flagged,Marketing fee paid 0.5 point below contract; single low-weight signal.
-F010,2026-09,decoy_marketing_fee_short,Not flagged,Marketing fee paid 0.5 point below contract; single low-weight signal.
-F002,2026-03,decoy_moderate_mismatch,Not flagged,Revenue differs from CRS by 5-9%; below the large threshold.
-F004,2026-04,decoy_moderate_mismatch,Not flagged,Revenue differs from CRS by 5-9%; below the large threshold.
-F004,2026-06,decoy_moderate_mismatch,Not flagged,Revenue differs from CRS by 5-9%; below the large threshold.
-F013,2026-10,decoy_rounding_difference,Not flagged,Royalty within 1% of expected; inside tolerance.
-F027,2026-09,decoy_rounding_difference,Not flagged,Royalty within 1% of expected; inside tolerance.
+F015,2026-09,decoy_late_and_moderate_mismatch,Not flagged,Late by 9 days and revenue 7% below CRS; two low-weight signals still under the cutoff.
+F007,2026-04,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
+F007,2026-05,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
+F011,2026-04,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
+F017,2026-05,decoy_late_submission,Not flagged,Submitted 6-20 days late; amounts are correct.
+F003,2026-03,decoy_marketing_fee_short,Not flagged,Marketing fee paid 0.5 point below contract; single low-weight signal.
+F003,2026-08,decoy_marketing_fee_short,Not flagged,Marketing fee paid 0.5 point below contract; single low-weight signal.
+F002,2026-08,decoy_moderate_mismatch,Not flagged,Revenue differs from CRS by 5-9%; below the large threshold.
+F008,2026-09,decoy_moderate_mismatch,Not flagged,Revenue differs from CRS by 5-9%; below the large threshold.
+F010,2026-06,decoy_moderate_mismatch,Not flagged,Revenue differs from CRS by 5-9%; below the large threshold.
+F010,2026-08,decoy_rounding_difference,Not flagged,Royalty within 1% of expected; inside tolerance.
+F020,2026-05,decoy_rounding_difference,Not flagged,Royalty within 1% of expected; inside tolerance.
+F004,2025-12,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F004,2026-02,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F004,2026-04,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F004,2026-05,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F004,2026-07,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F004,2026-09,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F022,2026-01,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F022,2026-04,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F022,2026-07,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.
+F022,2026-09,repeat_late_submitter,Not flagged,Late (8-24 days) but amounts are correct; late alone is under the cutoff.

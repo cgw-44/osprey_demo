@@ -101,7 +101,7 @@ PAGE_CSS = """
         text-transform: uppercase; color: #E8B923; margin: 0 0 0.45rem 0;}
 .ai-summary-field {display: flex; gap: 0.6rem; align-items: baseline; margin: 0.28rem 0 0 0;}
 .ai-summary-field-label {font-size: 0.82rem; font-weight: 600; color: #D1D5DB;
-        min-width: 3.7rem; flex-shrink: 0;}
+        min-width: 4.4rem; flex-shrink: 0;}
 .ai-summary-rank-value {font-size: 1.5rem; font-weight: 700; line-height: 1.15;
         color: #F3F4F6; letter-spacing: -0.02em;}
 .ai-summary-rank-of {font-weight: 600; font-size: 1.05rem; color: #D1D5DB; letter-spacing: 0;}
@@ -185,6 +185,17 @@ def model_name() -> str:
     return _secret("XAI_MODEL") or os.environ.get("XAI_MODEL") or llm_rank.DEFAULT_MODEL
 
 
+def context_status(out: dict) -> str:
+    """Short suffix describing the second (context-note) AI step for the status line."""
+    n = int(out.get("context_applied") or 0)
+    if not n:
+        return ""
+    return {
+        "live": f"; {n} context notes",
+        "demo": f"; {n} demo context notes",
+    }.get(out.get("context_mode"), f"; {n} context notes from saved facts")
+
+
 def run_agent_now(period: str | None, choice: str) -> str:
     """Run the agent. Never raises; returns a one-line status."""
     available, key, _ = key_available()
@@ -217,7 +228,10 @@ def run_agent_now(period: str | None, choice: str) -> str:
         if llm.get("skipped_reason"):
             text += " AI step skipped (live model unavailable); previous AI notes kept."
         else:
-            text += f" AI notes added ({'live' if llm.get('mode') == 'real' else 'demo'}, {llm['applied']} items)."
+            text += (
+                f" AI notes added ({'live' if llm.get('mode') == 'real' else 'demo'}, {llm['applied']} items)"
+                f"{context_status(llm)}."
+            )
     elif mode == "off":
         text += " AI step off; previous AI notes kept for still-flagged items."
     return text
@@ -243,11 +257,18 @@ TABLE_COLUMNS = [  # (field, header, pixel width)
     ("risk_score", "Score", 54),
     ("risk_tier", "Tier", 64),
     ("rules", "Rules", 130),
+    ("context_badge", "Context \u24d8", 150),
 ]
 
 
 RANK_HEADER_HELP = (
     "Priority order. Set by the AI model when it has run; otherwise by the rules risk score."
+)
+
+
+CONTEXT_HEADER_HELP = (
+    "Repeat: this franchise was already flagged for the same exception type earlier in the last 6 months. "
+    "Bottom quartile: on-time submission is in the portfolio's bottom quartile."
 )
 
 
@@ -260,6 +281,8 @@ def lead_column_config(view: pd.DataFrame) -> dict:
         kwargs = {"width": width}
         if field == "rank":
             kwargs["help"] = RANK_HEADER_HELP
+        elif field == "context_badge":
+            kwargs["help"] = CONTEXT_HEADER_HELP
         config[field] = st.column_config.Column(label, **kwargs)
     return config
 
@@ -443,6 +466,29 @@ def ai_summary_display(note: object) -> tuple[str, bool] | None:
 
 
 
+def context_display(note: object) -> tuple[str, str] | None:
+    """Return (display_text, kind) for a stored context note, or None if empty.
+
+    kind is "live" (AI wording of the facts), "sample" ([DEMO] canned text, prefix stripped for
+    display only) or "auto" ([AUTO] sentence built from the same facts when the AI note was
+    unavailable). CSV and XLSX outputs keep the tag.
+    """
+    if note is None:
+        return None
+    try:
+        if pd.isna(note):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(note).strip()
+    kind = "live"
+    for prefix, tag in (("[DEMO]", "sample"), ("[AUTO]", "auto")):
+        if text.startswith(prefix):
+            text, kind = text[len(prefix):].lstrip(), tag
+            break
+    return (text, kind) if text else None
+
+
 def parse_ai_rank(value: object) -> int | None:
     """Return a positive/zero AI rank as int, or None if missing or invalid."""
     if value is None:
@@ -480,7 +526,8 @@ def render_ai_summary(row: dict, rank_total: int = 0) -> None:
     parsed = ai_summary_display(row.get("ai_note"))
     text, is_sample = parsed if parsed else (None, False)
     rank = parse_ai_rank(row.get("ai_rank"))
-    if text is None and rank is None:
+    ctx = context_display(row.get("context_note"))
+    if text is None and rank is None and ctx is None:
         return
     fields: list[str] = []
     if rank is not None:
@@ -499,9 +546,20 @@ def render_ai_summary(row: dict, rank_total: int = 0) -> None:
             f'<p class="ai-summary-text">{html.escape(text).replace(chr(10), "<br>")}</p>'
             "</div>"
         )
-    caption = (
-        '<p class="ai-summary-caption">Sample note (live AI off)</p>' if is_sample else ""
-    )
+    if ctx:
+        fields.append(
+            '<div class="ai-summary-field">'
+            '<span class="ai-summary-field-label">Context:</span>'
+            f'<p class="ai-summary-text">{html.escape(ctx[0]).replace(chr(10), "<br>")}</p>'
+            "</div>"
+        )
+    is_sample = is_sample or bool(ctx and ctx[1] == "sample")
+    if is_sample:
+        caption = '<p class="ai-summary-caption">Sample note (live AI off)</p>'
+    elif ctx and ctx[1] == "auto":
+        caption = '<p class="ai-summary-caption">Context built from the saved history facts (AI note unavailable)</p>'
+    else:
+        caption = ""
     model = ai_model_label()
     attrib = "AI-generated" if not model else f"AI-generated \u00b7 {model}"
     footer = (
@@ -692,7 +750,7 @@ def render_exceptions(lead: pd.DataFrame, config: dict) -> None:
         view["rules"] = view["rules_fired"].map(lambda v: " \u00b7 ".join(c.split("_")[0] for c in rule_codes(v)))
         cols = [c for c, _, _ in TABLE_COLUMNS if c in view.columns]
         # rules_fired stays in the frame (hidden by column_order) so the Styler can read it.
-        view, formatters = prepare_table(view, FORMATS, text_cols=("submission_date",))
+        view, formatters = prepare_table(view, FORMATS, text_cols=("submission_date", "context_badge"))
         styled = (
             view.style.apply(style_trigger_cells, config=config, axis=None)
             .map(tier_style, subset=["risk_tier"])

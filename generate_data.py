@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate synthetic hotel front-desk rate-override data for the rate-override exception monitoring demo.
+"""Generate synthetic hotel front-desk rate-override data (six months) for the rate-override exception monitoring demo.
 
 All records are fictitious. No real property, guest, or employee data is used.
 """
@@ -15,14 +15,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 SEED = 42
-TARGET_ROWS = 400
+TARGET_ROWS = 780  # six months of history; about 130 overrides a month
 
 PROPERTIES = [f"P{i:03d}" for i in range(1, 9)]  # P001..P008
 USERS = [f"U{i}" for i in range(101, 116)]  # U101..U115
 HOT_USERS = ("U114", "U115")
+HOTSPOT_PROPERTIES = ("P006", "P007")  # properties where the repeat offenders concentrate
 NORMAL_USERS = [u for u in USERS if u not in HOT_USERS]
 
-PERIOD_START = datetime(2026, 11, 1, 0, 0, 0)
+PERIOD_START = datetime(2026, 6, 1, 0, 0, 0)  # six months of history, so repeat patterns exist
 PERIOD_END = datetime(2026, 11, 30, 23, 59, 59)
 
 FIELDNAMES = [
@@ -128,7 +129,7 @@ def plant_high(rng: random.Random, user_id: str, ts: datetime) -> dict:
     discount = rng.uniform(38.0, 72.0)
     original, override, variance_pct = rates_from_discount(original, discount)
     row = make_row(
-        property_id=rng.choice(PROPERTIES),
+        property_id=rng.choice(HOTSPOT_PROPERTIES),
         user_id=user_id,
         ts=ts,
         original_rate=original,
@@ -145,7 +146,9 @@ def plant_high(rng: random.Random, user_id: str, ts: datetime) -> dict:
     return row
 
 
-def plant_medium(rng: random.Random, kind: str, ts: datetime, user_id: str) -> dict:
+def plant_medium(
+    rng: random.Random, kind: str, ts: datetime, user_id: str, property_id: str | None = None
+) -> dict:
     original = pick_original(rng)
     if kind == "large_approved":
         discount = rng.uniform(36.0, 58.0)
@@ -172,6 +175,21 @@ def plant_medium(rng: random.Random, kind: str, ts: datetime, user_id: str) -> d
         approval, hour_fn = "N", business_hour
         signals = "moderate-variance|missing-approval"
         notes = "Decoy: moderate unapproved variance during business hours."
+    elif kind == "large_missing_approval_busy_hours":
+        discount = rng.uniform(38.0, 56.0)
+        approval, hour_fn = "N", business_hour
+        signals = "large-variance|missing-approval"
+        notes = "Repeat pattern: this user posts large unapproved discounts month after month."
+    elif kind == "after_hours_missing_approval_repeat":
+        discount = rng.uniform(5.0, 14.0)
+        approval, hour_fn = "N", overnight_hour
+        signals = "after-hours|missing-approval"
+        notes = "Repeat pattern: this user posts unapproved after-hours overrides every month."
+    elif kind == "moderate_missing_approval_hotspot":
+        discount = rng.uniform(21.0, 30.0)
+        approval, hour_fn = "N", business_hour
+        signals = "moderate-variance|missing-approval"
+        notes = "Property hotspot: recurring unapproved moderate discounts at this property."
     elif kind == "after_hours_missing_approval":
         discount = rng.uniform(5.0, 14.0)
         approval, hour_fn = "N", overnight_hour
@@ -184,7 +202,7 @@ def plant_medium(rng: random.Random, kind: str, ts: datetime, user_id: str) -> d
     ts = stamp_on(ts, hour_fn(rng), rng)
     original, override, variance_pct = rates_from_discount(original, discount)
     row = make_row(
-        property_id=rng.choice(PROPERTIES),
+        property_id=property_id or rng.choice(PROPERTIES),
         user_id=user_id,
         ts=ts,
         original_rate=original,
@@ -263,12 +281,9 @@ def build_rows(rng: random.Random) -> list[dict]:
     high_plan = [
         ("U114", datetime(2026, 11, 25)),
         ("U114", datetime(2026, 11, 26)),
-        ("U114", datetime(2026, 11, 26)),
         ("U114", datetime(2026, 11, 27)),
         ("U115", datetime(2026, 11, 26)),
         ("U115", datetime(2026, 11, 27)),
-        ("U115", datetime(2026, 11, 27)),
-        ("U115", datetime(2026, 11, 28)),
     ]
     used_minutes: set[tuple] = set()
     for user_id, day in high_plan:
@@ -280,29 +295,46 @@ def build_rows(rng: random.Random) -> list[dict]:
         used_minutes.add(key)
         rows.append(plant_high(rng, user_id, ts))
 
-    # --- Medium-risk decoys on otherwise quiet users ---
-    medium_kinds = [
-        "large_approved",
-        "large_approved",
-        "after_hours_only",
-        "after_hours_only",
-        "after_hours_large_approved",
-        "after_hours_large_approved",
-        "large_missing_approval",
-        "large_missing_approval",
-        "moderate_missing_approval",
-        "after_hours_missing_approval",
-        "after_hours_missing_approval",
+    # --- Repeat patterns across the six months (these give the context notes something to say) ---
+    # U115: an unapproved after-hours override every month (3 in November counting the two high plants).
+    for day in (
+        datetime(2026, 6, 9), datetime(2026, 7, 14), datetime(2026, 8, 18),
+        datetime(2026, 9, 22), datetime(2026, 10, 13), datetime(2026, 11, 12),
+    ):
+        rows.append(plant_medium(rng, "after_hours_missing_approval_repeat", day, "U115"))
+    # U114: large unapproved discounts in business hours, the three months before the November burst.
+    for day in (datetime(2026, 8, 6), datetime(2026, 9, 10), datetime(2026, 10, 8)):
+        rows.append(
+            plant_medium(rng, "large_missing_approval_busy_hours", day, "U114",
+                         property_id=rng.choice(HOTSPOT_PROPERTIES))
+        )
+    # P006: recurring unapproved moderate discounts posted by different front-desk users.
+    hotspot_users = rng.sample(NORMAL_USERS, 3)
+    for day, user_id in zip((datetime(2026, 7, 21), datetime(2026, 9, 3), datetime(2026, 11, 5)), hotspot_users):
+        rows.append(plant_medium(rng, "moderate_missing_approval_hotspot", day, user_id, property_id="P006"))
+
+    # --- One-off flagged item plus unflagged decoys on otherwise quiet users ---
+    medium_plan = [  # (kind, day)
+        ("after_hours_large_approved", datetime(2026, 10, 17)),
+        ("large_approved", datetime(2026, 6, 4)),
+        ("large_approved", datetime(2026, 7, 8)),
+        ("large_approved", datetime(2026, 8, 25)),
+        ("large_approved", datetime(2026, 10, 2)),
+        ("large_approved", datetime(2026, 11, 18)),
+        ("after_hours_only", datetime(2026, 6, 24)),
+        ("after_hours_only", datetime(2026, 8, 12)),
+        ("after_hours_only", datetime(2026, 9, 15)),
+        ("after_hours_only", datetime(2026, 11, 8)),
     ]
-    decoy_users = list(NORMAL_USERS)
-    rng.shuffle(decoy_users)
-    # Spread decoys through the month so they don't look clustered
-    decoy_days = [
-        datetime(2026, 11, d)
-        for d in (3, 5, 8, 11, 13, 16, 18, 22, 24, 28, 29)
-    ]
-    for kind, user_id, day in zip(medium_kinds, decoy_users, decoy_days):
-        rows.append(plant_medium(rng, kind, day, user_id))
+    for kind, day in medium_plan:
+        rows.append(plant_medium(rng, kind, day, rng.choice(NORMAL_USERS)))
+
+    # --- Light clean activity for the two busy users so their history looks normal ---
+    for user_id in HOT_USERS:
+        for month in range(6, 12):
+            for _ in range(2):
+                ts = stamp_on(datetime(2026, month, rng.randint(1, 15)), business_hour(rng), rng)
+                rows.append(normal_row(rng, user_id, ts))
 
     # --- Remaining clean population ---
     remaining = TARGET_ROWS - len(rows)
