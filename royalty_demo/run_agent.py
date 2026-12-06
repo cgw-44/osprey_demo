@@ -499,14 +499,41 @@ def history_fact_lines(f: dict) -> list[str]:
             f"Available history: {month_label(f['history_first'])} through "
             f"{month_label(f['history_last'])} ({f['months_available']} months)."
         )
-    return lines
+    return [f"Suggested note: {history_template_note(f)}"] + lines
 
 
 def history_template_note(f: dict) -> str:
-    """Deterministic one- or two-clause context note built only from the facts (no AI)."""
-    # First two notable facts (skip the trailing window-date lines).
-    clauses = [_clause_text(line) for line in history_fact_lines(f) if not line.startswith(("Window:", "Available history:"))]
-    return "; ".join(clauses[:2]) + "."
+    """Deterministic short context note (25 words or fewer) built only from the facts (no AI)."""
+    pid = f["property_id"]
+    typ = (
+        f"{pid} has been flagged for {f['type_label']} in "
+        f"{f['type_flagged_months']} of {_window_phrase(f)}"
+    )
+    on_time = None
+    if f.get("on_time_tier") == "bottom quartile":
+        on_time = (
+            f"on-time submission is {f['on_time_n']} of {f['on_time_due']} periods "
+            f"({f['on_time_pct']:.0f}%), bottom quartile"
+        )
+    # Overall history only when the count is different from the window type-flags (not a restatement).
+    history = None
+    if f["flagged_months_total"] >= 2 and f["flagged_months_total"] != f["type_flagged_months"]:
+        history = (
+            f"{pid} has been flagged in {f['flagged_months_total']} of "
+            f"{f['months_available']} months overall"
+        )
+    if on_time:
+        if f["type_flagged_months"] >= 2:
+            return f"{typ}; {on_time}."
+        # Late filing is the story when this type has only shown up once in the window.
+        return (
+            f"{pid} submitted on time in {f['on_time_n']} of {f['on_time_due']} periods "
+            f"({f['on_time_pct']:.0f}%), bottom quartile; flagged for {f['type_label']} "
+            f"in {f['type_flagged_months']} of {_window_phrase(f)}."
+        )
+    if history:
+        return f"{typ}, and in {f['flagged_months_total']} of {f['months_available']} months overall."
+    return typ + "."
 
 
 # ----------------------------------------------------------------------------- outputs

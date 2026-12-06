@@ -224,27 +224,33 @@ def test_template_and_fact_lines_read_cleanly(tmp_path):
     flagged = _setup(tmp_path)["flagged"]
     f009 = next(r for r in flagged if r["item_id"] == "F009:2026-10")
     note = ra.history_template_note(f009["history_facts"])
-    assert note == (
-        "F009 has been flagged for revenue mismatch in 4 of the last 6 months; "
-        "F009 has been flagged in 4 of 12 months of available history."
-    )
+    assert note == "F009 has been flagged for revenue mismatch in 4 of the last 6 months."
+    assert "12 months" not in note  # same 4 flags; do not restate as 4 of 12
     lines = ra.history_fact_lines(f009["history_facts"])
-    assert lines[0].startswith("Type flags in window: ")
+    assert lines[0].startswith("Suggested note: ")
+    assert any(l.startswith("Type flags in window: ") for l in lines)
     assert any(l.startswith("Window: ") and "May 2026 through October 2026" in l for l in lines)
     f005 = next(r for r in flagged if r["item_id"] == "F005:2026-10")
     late = ra.history_template_note(f005["history_facts"])
-    assert "marketing-fee mismatch in 3 of the last 6 months" in late
-    assert "2 of 12 past-due periods" in late
-    assert late.count(";") == 1
+    assert late == (
+        "F005 has been flagged for marketing-fee mismatch in 3 of the last 6 months; "
+        "on-time submission is 2 of 12 periods (17%), bottom quartile."
+    )
     f027 = next(r for r in flagged if r["item_id"] == "F027:2026-10")
-    rate_note = ra.history_template_note(f027["history_facts"])
-    assert "royalty-rate mismatch in 4 of the last 6 months" in rate_note
+    assert ra.history_template_note(f027["history_facts"]) == (
+        "F027 has been flagged for royalty-rate mismatch in 4 of the last 6 months."
+    )
+    # A different overall count is worth a short second clause.
+    early = next(r for r in flagged if r["item_id"] == "F009:2026-05")
+    assert "1 of the last 6 months, and in 4 of 12 months overall" in ra.history_template_note(early["history_facts"])
     for r in flagged:
-        joined = " ".join(ra.history_fact_lines(r["history_facts"]) + [ra.history_template_note(r["history_facts"])])
+        t = ra.history_template_note(r["history_facts"])
+        assert len(t.split()) <= 25, t
+        joined = " ".join(ra.history_fact_lines(r["history_facts"]) + [t])
         assert "posted one" not in joined.lower()
         assert "completing" not in joined.lower()
         assert "across the period" not in joined.lower()
-        assert L.grounded_context(ra.history_template_note(r["history_facts"]), r, r["history_facts"])
+        assert L.grounded_context(t, r, r["history_facts"])
     assert not L.grounded_context(
         "F009 posted one revenue mismatch, completing 4 flags across the period in 4 of 12 months.",
         f009, f009["history_facts"],

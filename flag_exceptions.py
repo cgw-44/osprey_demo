@@ -376,31 +376,43 @@ def _since(f: dict) -> str:
     return f"since {month_label(f['first_month'])}"
 
 
+def _month_name_only(month: str) -> str:
+    """'2026-11' -> 'November'."""
+    return calendar.month_name[int(month.split("-")[1])]
+
+
 def _ordinal_clause(f: dict) -> str:
-    """Labeled ordinal, total and window start: "This is U114's 2nd of 6 large-variance overrides since June 2026"."""
+    """Ordinal plus window start, without a heavy 'Nth of N': "This is U114's 2nd large-variance override since June 2026"."""
     user, noun = f["user_id"], f["rule_noun"]
     if f["user_rule_total"] == 1:
-        return f"This is {user}'s first {noun} {_since(f)}, in {month_label(f['month'])}"
-    return (
-        f"This is {user}'s {_ordinal(f['user_rule_nth'])} of {f['user_rule_total']} "
-        f"{noun}s {_since(f)}"
-    )
+        return f"This is {user}'s first {noun} {_since(f)}"
+    return f"This is {user}'s {_ordinal(f['user_rule_nth'])} {noun} {_since(f)}"
 
 
 def _month_clause(f: dict) -> str | None:
-    """Month ordinal when the user has more than one of this type in the same month, else None."""
+    """Month ordinal when the user has more than one of this type in the same month, else None.
+
+    Drops the year when it is already stated in the 'since June 2026' clause.
+    """
     if f["user_rule_month_total"] < 2:
         return None
-    return f"the {_ordinal(f['user_rule_month_nth'])} in {month_label(f['month'])}"
+    label = _month_name_only(f["month"])
+    if f["month"][:4] != f["first_month"][:4]:
+        label = month_label(f["month"])
+    return f"the {_ordinal(f['user_rule_month_nth'])} in {label}"
 
 
 def _occurrence_clause(f: dict, *, short: bool = False) -> str:
-    """Months with at least one occurrence, in its own clause (not stacked on the ordinal)."""
+    """Months with an occurrence, in its own short clause."""
     user, n, hit = f["user_id"], f["n_months"], f["user_rule_months_hit"]
-    noun = "" if short else f" {f['rule_noun']}"
+    if short:
+        if hit == n:
+            return f"{user} has had one every month {_since(f)}"
+        return f"{user} has had one in {hit} of the last {n} months"
+    noun = f["rule_noun"]
     if hit == n:
-        return f"{user} has had at least one{noun} in every month {_since(f)}"
-    return f"{user} has had at least one{noun} in {hit} of the last {n} months"
+        return f"{user} has had at least one {noun} in every month {_since(f)}"
+    return f"{user} has had at least one {noun} in {hit} of the last {n} months"
 
 
 def _clause_text(line: str) -> str:
@@ -419,18 +431,18 @@ def history_fact_lines(facts: dict) -> list[str]:
         f"Property: {f['property_id']} ranks {f['property_rank']} of {f['property_count']} "
         f"by flag rate ({f['property_flag_rate_pct']:.1f}% of overrides flagged{tail})."
     )
-    # A single occurrence at a hotspot property: lead with the user, name the property in the same clause.
+    # A single occurrence at a hotspot property: name the property only when it is notable.
     if f["user_rule_total"] < 2 and f["property_top_quartile"]:
         ordinal = (
-            f"Ordinal: {_ordinal_clause(f)}, at property {f['property_id']}, "
-            f"which ranks {f['property_rank']} of {f['property_count']} by flag rate."
+            f"Ordinal: {_ordinal_clause(f)}, at {f['property_id']} "
+            f"(rank {f['property_rank']} of {f['property_count']} by flag rate)."
         )
     lines = [ordinal]
     if f["user_rule_total"] >= 2:
         lines.append(f"Months with an occurrence: {_occurrence_clause(f)}.")
     month = _month_clause(f)
     if month:
-        lines.append(f"This month: This is {month}.")
+        lines.append(f"This month: {month}.")
     if _share_shown(f):
         lines.append(
             f"Share: {user} accounts for {f['user_rule_share_pct']:.0f}% of all {noun}s "
@@ -460,20 +472,23 @@ def history_fact_lines(facts: dict) -> list[str]:
     lines.append(
         f"History window: {month_label(f['first_month'])} to {month_label(f['last_month'])} ({n} months)."
     )
-    return lines
+    return [f"Suggested note: {history_template_note(f)}"] + lines
 
 
 def history_template_note(facts: dict) -> str:
-    """Deterministic one- or two-clause context note built only from the facts (no AI)."""
+    """Deterministic short context note (25 words or fewer) built only from the facts (no AI)."""
     f = facts
     if f["user_rule_total"] >= 2:
         note = _ordinal_clause(f)
         month = _month_clause(f)
         if month:
-            note += f", and {month}"
-        note += f"; {_occurrence_clause(f, short=True)}"
-        return note + "."
-    return _clause_text(history_fact_lines(f)[0]) + "."
+            # Same-month repeat: fold the month ordinal in and drop the months-with-occurrence clause.
+            return f"{note} and {month}."
+        return f"{note}; {_occurrence_clause(f, short=True)}."
+    note = _ordinal_clause(f)
+    if f["property_top_quartile"]:
+        note += f", at {f['property_id']} (rank {f['property_rank']} of {f['property_count']} by flag rate)"
+    return note + "."
 
 
 def flag_rows(rows: list[dict], config: dict) -> list[dict]:

@@ -251,28 +251,34 @@ def test_template_and_fact_lines_read_cleanly():
     facts = row["history_facts"]
     note = fe.history_template_note(facts)
     assert note == (
-        "This is U114's 2nd of 6 large-variance overrides since June 2026; "
-        "U114 has had at least one in 4 of the last 6 months."
+        "This is U114's 2nd large-variance override since June 2026; "
+        "U114 has had one in 4 of the last 6 months."
     )
     lines = fe.history_fact_lines(facts)
-    assert lines[0].startswith("Ordinal: ")
+    assert lines[0].startswith("Suggested note: ")
+    assert any(l.startswith("Ordinal: ") for l in lines)
     assert any(l.startswith("Months with an occurrence: ") for l in lines)
     assert any(l.startswith("History window: ") for l in lines)
-    # A November burst includes a separate this-month clause, not stacked into the ordinal.
+    # A November burst folds the month ordinal in and drops the months-with-occurrence clause.
     nov = next(r for r in flagged if r["user_id"] == "U114" and r["timestamp"].startswith("2026-11-27"))
     nov_note = fe.history_template_note(nov["history_facts"])
-    assert "6th of 6" in nov_note and "the 3rd in November 2026" in nov_note
-    assert "; " in nov_note
-    # One-off at a hotspot property names the rank in its own nouns.
+    assert nov_note == (
+        "This is U114's 6th large-variance override since June 2026 and the 3rd in November."
+    )
+    assert "of 6" not in nov_note and ";" not in nov_note
+    # One-off at a hotspot property names the rank only when notable, in a single clause.
     one = next(r for r in flagged if r["history_facts"]["user_rule_total"] == 1)
     one_note = fe.history_template_note(one["history_facts"])
     assert "first " in one_note and "posted one" not in one_note
+    assert ";" not in one_note
     for r in flagged:
-        joined = " ".join(fe.history_fact_lines(r["history_facts"]) + [fe.history_template_note(r["history_facts"])])
+        t = fe.history_template_note(r["history_facts"])
+        assert len(t.split()) <= 25, t
+        joined = " ".join(fe.history_fact_lines(r["history_facts"]) + [t])
         assert "posted one" not in joined.lower()
         assert "completing" not in joined.lower()
         assert "across the period" not in joined.lower()
-        assert L.grounded_context(fe.history_template_note(r["history_facts"]), r, r["history_facts"])
+        assert L.grounded_context(t, r, r["history_facts"])
     # filler phrasing is rejected even when the numbers are grounded
     assert not L.grounded_context(
         "U114 posted one large-variance override in September 2026, completing 6 such overrides.",
