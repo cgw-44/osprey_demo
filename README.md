@@ -8,6 +8,7 @@ Two Streamlit demos of AI-assisted internal-audit agents for hospitality and fra
 
 - [Rate-Override Audit Agent](https://osprey-demo.streamlit.app/) — re-tests hotel front-desk rate overrides against control rules (after-hours postings, large concessions, missing approvals, concentrated user activity) and prepares a ranked lead sheet.
 - [Royalty Audit Agent](https://royalty-audit-demo.streamlit.app/) — compares franchisee-reported revenue and royalties with central reservation system (CRS) figures and the contract master, and flags fee exceptions for review.
+- AI Use-Case Inventory & Risk Tiering (`ai_inventory_demo/app.py`) — a synthetic inventory of AI use cases with a transparent, rules-based risk tier, review cadence, and control gaps mapped to NIST AI RMF and COBIT. See `ai_inventory_demo/README.md`.
 
 ## Stack
 
