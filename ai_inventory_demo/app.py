@@ -23,9 +23,11 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-sys.modules.pop("inventory_logic", None)  # a redeploy reruns this script in a live process
+sys.modules.pop("inventory_logic", None)
+sys.modules.pop("help_text", None)  # a redeploy reruns this script in a live process
 
 import inventory_logic as logic  # noqa: E402
+import help_text as ht  # noqa: E402
 
 DATA = ROOT / "ai_inventory.csv"
 APP_TITLE = "AI Use-Case Inventory & Risk Tiering"
@@ -84,6 +86,19 @@ PAGE_CSS = """
 .ctl.gap .ctl-flag {color: #FFB482;}
 .ctl.ok .ctl-flag {color: #86D6A4;}
 #vg-tooltip-element td.key, #vg-tooltip-element tr td:first-child {vertical-align: top;}
+/* ⓘ hover icons, same style as the "Rank ⓘ" / "Context ⓘ" headers in the other two apps. */
+.info-i {cursor: help; font-size: 0.78rem; opacity: 0.75; margin-left: 0.25rem; text-transform: none;
+        letter-spacing: 0; white-space: nowrap;}
+.ctl-why {font-size: 0.76rem; line-height: 1.35; color: #B8C0CC; margin-top: 0.15rem;}
+/* Dataset note under the inventory (same box as the raw-data notes in the other two apps). */
+.demo-note {background: rgba(124,156,196,0.07); border: 1px solid rgba(124,156,196,0.30);
+        border-left: 3px solid #7C9CC4; border-radius: 0 6px 6px 0;
+        padding: 0.6rem 0.95rem 0.7rem; margin: 1.1rem 0 0.2rem 0;}
+.demo-note-label {display: inline-block; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.07em;
+        text-transform: uppercase; color: #7C9CC4; border: 1px solid rgba(124,156,196,0.45);
+        border-radius: 999px; padding: 0.02rem 0.55rem; margin: 0 0 0.4rem 0;}
+.demo-note-text {font-size: 0.86rem; line-height: 1.5; color: #C9D1D9; margin: 0;}
+.ref-item {font-size: 0.88rem; line-height: 1.5; color: #E1E6EC;}
 </style>
 """
 
@@ -129,6 +144,17 @@ def load_inventory(as_of: date, mtime_ns: int) -> pd.DataFrame:
 
 def esc(value: object) -> str:
     return html.escape(str(value if value is not None else ""))
+
+
+def info_icon(text: str) -> str:
+    """A small ⓘ that shows the help text on hover (HTML title attribute)."""
+    return f'<span class="info-i" title="{esc(text)}">\u24d8</span>'
+
+
+def heading(text: str, tip: str | None = None) -> None:
+    """Section heading with an optional ⓘ hover icon."""
+    icon = info_icon(tip) if tip else ""
+    st.markdown(f"<h3>{esc(text)}{icon}</h3>", unsafe_allow_html=True)
 
 
 def tier_pill(tier_name: str) -> str:
@@ -221,7 +247,7 @@ def render_sidebar() -> date:
         as_of = st.date_input(
             "As-of date",
             value=logic.AS_OF_DEFAULT,
-            help="Review due dates and overdue flags are measured against this date.",
+            help=ht.AS_OF_HELP,
         )
         st.caption(
             "Review cadence by tier: Critical 90 days, High 180 days, Medium and Low 365 days. "
@@ -269,9 +295,11 @@ def render_how_it_works() -> None:
 
 def render_filters(df: pd.DataFrame) -> pd.DataFrame:
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    tiers = c1.multiselect("Risk tier", logic.TIERS[::-1], placeholder="All tiers")
-    autonomy = c2.multiselect("Autonomy", list(logic.AUTONOMY_POINTS), placeholder="All")
-    impact = c3.multiselect("Customer / franchisee impact", list(logic.IMPACT_POINTS), placeholder="All")
+    tiers = c1.multiselect("Risk tier", logic.TIERS[::-1], placeholder="All tiers", help=ht.JARGON_HELP["Risk tier"])
+    autonomy = c2.multiselect("Autonomy", list(logic.AUTONOMY_POINTS), placeholder="All", help=ht.JARGON_HELP["Autonomy"])
+    impact = c3.multiselect(
+        "Customer / franchisee impact", list(logic.IMPACT_POINTS), placeholder="All", help=ht.JARGON_HELP["Impact"]
+    )
     status = c4.multiselect(
         "Review status", ["Approved", "In review", "Not reviewed", "Remediation"], placeholder="All"
     )
@@ -327,12 +355,22 @@ def style_flags(value: object) -> str:
     return ""
 
 
-TABLE_HELP = {
-    "Risk tier": "Calculated in code from the four factor scores plus override rules. See How the tiering works.",
-    "Score": "Autonomy (1-3) + Impact (0-2) + Materiality (1-3) + Data sensitivity (0-3). Range 2 to 11.",
-    "Next due": "Last reviewed plus the cadence for the tier (Critical 90, High 180, Medium/Low 365 days).",
-    "Control gaps": "Expected controls for the tier that are not in the use case's current controls.",
-}
+def section_note(key: str) -> None:
+    """One-sentence plain-English description under a section heading."""
+    st.caption(ht.SECTION_NOTES[key])
+
+
+def render_frameworks() -> None:
+    """Popover: plain-language NIST AI RMF and COBIT explainers."""
+    with st.popover("Frameworks explained: NIST AI RMF & COBIT"):
+        st.markdown(ht.NIST_INTRO)
+        for fn, text in ht.NIST_FUNCTIONS.items():
+            st.markdown(f"- **{fn}**: {text}")
+        st.markdown(ht.COBIT_INTRO)
+        st.markdown("\n".join(f"- **{k}**: {v}" for k, v in ht.COBIT_DOMAINS.items()))
+        st.markdown("**COBIT objectives referenced by the controls in this app**")
+        st.markdown("\n".join(f"- **{k}** {v}" for k, v in ht.COBIT_OBJECTIVES.items()))
+        st.caption(ht.MAPPING_NOTE)
 
 
 def render_detail(rec: pd.Series) -> None:
@@ -370,12 +408,16 @@ def render_detail(rec: pd.Series) -> None:
         ]
         st.markdown(
             '<div class="rec-grid">'
-            + "".join(f'<div class="k">{esc(k)}</div><div class="v">{esc(v)}</div>' for k, v in fields)
+            + "".join(
+                f'<div class="k">{esc(k)}{info_icon(ht.JARGON_HELP[ht.RECORD_FIELD_HELP[k]]) if k in ht.RECORD_FIELD_HELP else ""}</div>'
+                f'<div class="v">{esc(v)}</div>'
+                for k, v in fields
+            )
             + "</div>",
             unsafe_allow_html=True,
         )
     with right:
-        st.markdown("**Tier breakdown**")
+        st.markdown(f"**Tier breakdown** {info_icon(ht.TIER_BREAKDOWN_HELP)}", unsafe_allow_html=True)
         bd = pd.DataFrame(
             [{"Factor": f["factor"], "Value": f["value"], "Points": f"{f['points']} of {f['max_points']}"} for f in result.factors]
             + [{"Factor": "Total score", "Value": f"base tier {result.base_tier}", "Points": f"{result.score} of 11"}]
@@ -395,24 +437,26 @@ def render_detail(rec: pd.Series) -> None:
     else:
         body = f"All {len(controls)} expected controls for this tier are in place."
     st.markdown(
-        f'<div class="callout"><p class="callout-label">Control gaps for follow-up</p><div class="callout-text">{body}</div></div>',
+        f'<div class="callout"><p class="callout-label">Control gaps for follow-up {info_icon(ht.GAPS_CALLOUT_HELP)}</p><div class="callout-text">{body}</div></div>',
         unsafe_allow_html=True,
     )
 
     st.markdown("**Expected controls by NIST AI RMF function**")
+    section_note("controls")
     cols = st.columns(4)
     for col, fn in zip(cols, logic.FUNCTIONS):
         with col:
             mine = [c for c in controls if c["function"] == fn]
             have = sum(1 for c in mine if c["present"])
-            st.markdown(f"**{fn}** \u00b7 {have}/{len(mine)}")
+            st.markdown(f"**{fn}** \u00b7 {have}/{len(mine)} {info_icon(ht.NIST_FUNCTIONS[fn])}", unsafe_allow_html=True)
             if not mine:
                 st.caption("No expected controls at this tier.")
             for c in mine:
                 cls, flag = ("ok", "IN PLACE") if c["present"] else ("gap", "GAP")
                 st.markdown(
                     f'<div class="ctl {cls}" title="{esc(c["why"])}"><div><div class="ctl-name">{esc(c["name"])}</div>'
-                    f'<div class="ctl-ref">{esc(c["nist"])} \u00b7 COBIT {esc(c["cobit"])}</div></div>'
+                    f'<div class="ctl-ref">{esc(c["nist"])} · {esc(c["cobit"])} {esc(ht.COBIT_OBJECTIVES.get(c["cobit"], ""))}</div>'
+                    f'<div class="ctl-why">{esc(c["why"])}</div></div>'
                     f'<div class="ctl-flag">{flag}</div></div>',
                     unsafe_allow_html=True,
                 )
@@ -452,33 +496,45 @@ def render() -> None:
     n_overdue = int(inv["overdue"].sum())
     n_gaps = int(inv["control_gap_count"].sum())
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("AI use cases", f"{total}")
-    m2.metric("High / Critical", f"{n_hc / total:.0%}", help=f"{n_hc} of {total} use cases")
-    m3.metric("Without owner", f"{n_noowner / total:.0%}", help=f"{n_noowner} of {total} use cases")
-    m4.metric("Overdue review", f"{n_overdue / total:.0%}", help=f"{n_overdue} of {total} use cases, measured at {as_of.isoformat()}")
-    m5.metric("Open control gaps", f"{n_gaps}", help="Expected controls not in place, across all use cases")
+    m1.metric("AI use cases", f"{total}", help=ht.METRIC_HELP["total"])
+    m2.metric("High / Critical", f"{n_hc / total:.0%}", help=ht.METRIC_HELP["high_critical"].format(n=n_hc, total=total))
+    m3.metric("Without owner", f"{n_noowner / total:.0%}", help=ht.METRIC_HELP["no_owner"].format(n=n_noowner, total=total))
+    m4.metric(
+        "Overdue review",
+        f"{n_overdue / total:.0%}",
+        help=ht.METRIC_HELP["overdue"].format(n=n_overdue, total=total, as_of=as_of.isoformat()),
+    )
+    m5.metric("Open control gaps", f"{n_gaps}", help=ht.METRIC_HELP["gaps"])
+    section_note("metrics")
     st.caption(f"{SCOPE_NOTE}  \u00b7  As of {as_of.isoformat()}  \u00b7  No AI or external service is called by this app.")
 
-    render_how_it_works()
+    col_how, col_fw = st.columns([1, 1])
+    with col_how:
+        render_how_it_works()
+    with col_fw:
+        render_frameworks()
 
     c_left, c_right = st.columns([2, 3])
     with c_left:
-        st.markdown("### Risk tier distribution")
+        heading("Risk tier distribution", ht.TIER_CHART_HELP)
+        section_note("tier_chart")
         st.altair_chart(tier_chart(inv), width="stretch")
     with c_right:
-        st.markdown("### Control gaps by control")
+        heading("Control gaps by control", ht.GAP_CHART_HELP)
+        section_note("gap_chart")
         chart = gap_chart(inv)
         if chart is None:
             st.info("No control gaps.")
         else:
             st.altair_chart(chart, width="stretch")
 
-    st.markdown("### Inventory")
+    heading("Inventory")
+    section_note("inventory")
     filtered = render_filters(inv)
     filtered = filtered.assign(_rank=filtered["risk_tier"].map({t: i for i, t in enumerate(logic.TIERS)})).sort_values(
         ["_rank", "risk_score", "use_case_id"], ascending=[False, False, True]
     ).drop(columns="_rank")
-    st.caption(f"Showing {len(filtered)} of {total} use cases, highest risk first. Tick a row (left checkbox) to open its record.")
+    st.caption(f"Showing {len(filtered)} of {total} use cases, highest risk first.")
 
     if filtered.empty:
         st.info("No use cases match these filters.")
@@ -495,10 +551,16 @@ def render() -> None:
         column_config={
             "Use case": st.column_config.TextColumn(width="large"),
             "Owner": st.column_config.TextColumn(width="large"),
-            "Risk tier": st.column_config.TextColumn(help=TABLE_HELP["Risk tier"]),
-            "Score": st.column_config.NumberColumn(help=TABLE_HELP["Score"], format="%d"),
-            "Next due": st.column_config.TextColumn(help=TABLE_HELP["Next due"]),
-            "Control gaps": st.column_config.NumberColumn(help=TABLE_HELP["Control gaps"], format="%d"),
+            "Risk tier": st.column_config.TextColumn(help=ht.JARGON_HELP["Risk tier"]),
+            "Score": st.column_config.NumberColumn(help=ht.JARGON_HELP["Score"], format="%d"),
+            "Autonomy": st.column_config.TextColumn(help=ht.JARGON_HELP["Autonomy"]),
+            "Impact": st.column_config.TextColumn(help=ht.JARGON_HELP["Impact"]),
+            "Materiality": st.column_config.TextColumn(help=ht.JARGON_HELP["Materiality"]),
+            "Data sensitivity": st.column_config.TextColumn(help=ht.JARGON_HELP["Data sensitivity"]),
+            "Review status": st.column_config.TextColumn(help=ht.JARGON_HELP["Review status"]),
+            "Next due": st.column_config.TextColumn(help=ht.JARGON_HELP["Next due"]),
+            "Overdue": st.column_config.TextColumn(help=ht.JARGON_HELP["Overdue"]),
+            "Control gaps": st.column_config.NumberColumn(help=ht.JARGON_HELP["Control gaps"], format="%d"),
         },
         on_select="rerun",
         selection_mode="single-row",
@@ -515,10 +577,17 @@ def render() -> None:
         data=exp.to_csv(index=False).encode("utf-8"),
         file_name=f"ai_use_case_inventory_{as_of.isoformat()}.csv",
         mime="text/csv",
-        help="The filtered inventory with the calculated tier, score, overdue flag and control gaps.",
+        help=ht.EXPORT_HELP,
+    )
+    section_note("export")
+    st.markdown(
+        '<div class="demo-note"><p class="demo-note-label">Synthetic data</p>'
+        f'<p class="demo-note-text">{esc(ht.SYNTHETIC_DATA_NOTE.format(n=total))}</p></div>',
+        unsafe_allow_html=True,
     )
 
-    st.markdown("### Use-case detail")
+    heading("Use-case detail")
+    section_note("detail")
     idx = selected_row_index(event)
     ids = filtered["use_case_id"].tolist()
     labels = {r.use_case_id: f"{r.use_case_id} \u00b7 {r.name}" for r in filtered.itertuples()}
