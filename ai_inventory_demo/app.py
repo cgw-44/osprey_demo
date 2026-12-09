@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import html
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -483,16 +485,63 @@ def selected_row_index(event) -> int | None:
     return None
 
 
+# ---------------------------------------------------------------------------------------------
+# Scroll position. In Streamlit 1.5x+ the page scrolls inside [data-testid="stMain"], not the
+# window, so a drill-down opened from a scrolled table would otherwise stay where the table was.
+# The snippet runs in a zero-height iframe and scrolls every candidate container of the parent page.
+# ---------------------------------------------------------------------------------------------
+def scroll_page(target: str, token: str) -> None:
+    """Scroll the main page. target "top" goes to the top; "inventory" goes to the inventory table anchor.
+
+    token makes the iframe content change on every open, so the browser re-runs the script.
+    """
+    components.html(
+        f"""
+        <script>
+        (function () {{
+            const token = {token!r};
+            const target = {target!r};
+            function go() {{
+                const doc = window.parent.document;
+                const containers = [
+                    doc.querySelector('[data-testid="stMain"]'),
+                    doc.querySelector('section.main'),
+                    doc.querySelector('[data-testid="stAppViewContainer"]'),
+                    doc.scrollingElement,
+                ];
+                let top = 0;
+                if (target === "inventory") {{
+                    const anchor = doc.getElementById("inventory-anchor");
+                    const main = containers[0] || containers[1];
+                    if (anchor && main) {{
+                        top = anchor.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - 12;
+                    }}
+                }}
+                containers.forEach(function (el) {{ if (el) {{ try {{ el.scrollTo(0, top); }} catch (e) {{ el.scrollTop = top; }} }} }});
+                try {{ window.parent.scrollTo(0, top); }} catch (e) {{}}
+            }}
+            // Repeat briefly: Streamlit may still be laying out the new page when the iframe loads.
+            go();
+            [50, 150, 350, 700].forEach(function (ms) {{ setTimeout(go, ms); }});
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
 # Drill-down navigation. The other two apps open a detail dialog from a single-cell click; this app
 # opens a full drill-down page instead, with a Back control. The table key carries a nonce that is
 # bumped when leaving the drill-down, so the cell highlight clears (same trick as their on_dismiss).
 def open_drilldown(use_case_id: str) -> None:
     st.session_state["drilldown_id"] = use_case_id
+    st.session_state["scroll_request"] = ("top", f"open-{use_case_id}-{st.session_state.get('table_nonce') or 0}-{time.time_ns()}")
 
 
 def close_drilldown() -> None:
     st.session_state["drilldown_id"] = None
     st.session_state["table_nonce"] = int(st.session_state.get("table_nonce") or 0) + 1
+    st.session_state["scroll_request"] = ("inventory", f"back-{st.session_state['table_nonce']}")
 
 
 # Filter widgets lose their state when they are not drawn (on the drill-down page). Keep a shadow copy
@@ -530,6 +579,10 @@ def render() -> None:
 
     st.title(APP_TITLE)
     st.caption(APP_BLURB)
+
+    request = st.session_state.pop("scroll_request", None)
+    if request:
+        scroll_page(request[0], request[1])
 
     drill = st.session_state.get("drilldown_id")
     if drill and drill in set(inv["use_case_id"]):
@@ -575,6 +628,7 @@ def render() -> None:
         else:
             st.altair_chart(chart, width="stretch")
 
+    st.markdown('<div id="inventory-anchor"></div>', unsafe_allow_html=True)
     heading("Inventory")
     section_note("inventory")
     filtered = render_filters(inv)
