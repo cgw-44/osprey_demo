@@ -105,6 +105,14 @@ PAGE_CSS = """
 /* Vega/Altair tooltips: keep the key label at the top of a multi-line value. */
 #vg-tooltip-element td.key,
 #vg-tooltip-element tr td:first-child {vertical-align: top;}
+/* Dataset note at the bottom of the Raw data tab (presenter crib for the source system). */
+.demo-note {background: rgba(124,156,196,0.07); border: 1px solid rgba(124,156,196,0.30);
+        border-left: 3px solid #7C9CC4; border-radius: 0 6px 6px 0;
+        padding: 0.6rem 0.95rem 0.7rem; margin: 1.1rem 0 0.2rem 0;}
+.demo-note-label {display: inline-block; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.07em;
+        text-transform: uppercase; color: #7C9CC4; border: 1px solid rgba(124,156,196,0.45);
+        border-radius: 999px; padding: 0.02rem 0.55rem; margin: 0 0 0.4rem 0;}
+.demo-note-text {font-size: 0.86rem; line-height: 1.5; color: #C9D1D9; margin: 0;}
 </style>
 """
 
@@ -645,6 +653,39 @@ def show_detail(row: dict, rules: dict, rank_total: int = 0) -> None:
         st.dataframe(full, hide_index=True, width="stretch")
 
 
+# Plain-language "demo note" shown at the bottom of the Raw data tab, keyed by dataset name so the
+# wording is easy to edit. Counts and date ranges are filled in from the data at run time.
+DATASET_NOTES = {
+    "Rate overrides": (
+        "The real-world source is the rate-override log from each hotel's property management system (PMS), "
+        "the front-desk system that records reservations, check-ins and guest folios; it captures every time "
+        "a staff member manually changes a booked room rate, with the user, time, original and new rate, and "
+        "any manager approval. This synthetic version has {rows:,} overrides across {properties} properties "
+        "and {users} users from {start} through {end}, with the original rate, override rate, variance %, "
+        "approval flag, shift, and the user's override count for the prior 7 days. The audit agent tests every "
+        "row against the control rules (after-hours posting, large or moderate discounts, missing approval, "
+        "elevated user volume) and puts the exceptions on the lead sheet."
+    ),
+}
+
+
+def _month_label(value: object) -> str:
+    ts = pd.to_datetime(value, errors="coerce")
+    return "" if pd.isna(ts) else ts.strftime("%B %Y")
+
+
+def render_dataset_note(dataset: str, facts: dict) -> None:
+    """Subtle caption box describing the selected raw dataset (synthetic, and the real source it stands in for)."""
+    template = DATASET_NOTES.get(dataset)
+    if not template:
+        return
+    st.markdown(
+        '<div class="demo-note"><p class="demo-note-label">Synthetic data</p>'
+        f'<p class="demo-note-text">{html.escape(template.format(**facts))}</p></div>',
+        unsafe_allow_html=True,
+    )
+
+
 def render_raw_data(overrides: pd.DataFrame, lead: pd.DataFrame) -> None:
     """Browse the raw rate-override population, with optional lead-sheet marking."""
     st.caption(
@@ -696,6 +737,17 @@ def render_raw_data(overrides: pd.DataFrame, lead: pd.DataFrame) -> None:
         file_name="rate_overrides_filtered.csv",
         mime="text/csv",
         key="raw_download",
+    )
+    ts_all = pd.to_datetime(raw["timestamp"], errors="coerce")
+    render_dataset_note(
+        "Rate overrides",
+        {
+            "rows": len(raw),
+            "properties": int(raw["property_id"].nunique()),
+            "users": int(raw["user_id"].nunique()),
+            "start": _month_label(ts_all.min()),
+            "end": _month_label(ts_all.max()),
+        },
     )
 
 

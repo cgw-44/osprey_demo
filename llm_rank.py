@@ -5,6 +5,12 @@ Calls the xAI Grok API (OpenAI-compatible) only against the lead-sheet subset.
 If no API key is available, the request fails, or --no-llm is set, the lead
 sheet is left unchanged aside from any existing LLM columns.
 
+The ranking step's `ai_note` (the Reason line) is grounding-checked: a note that
+mentions a control condition whose rule did not fire, or that cites a number not in
+the row facts, is rejected. One retry is attempted for rejected notes; a still-bad
+note falls back to an [AUTO] sentence built from the fired rules. The retry is part
+of the same run and does not take another live-AI cap slot.
+
 A second, lighter call writes a one-sentence `context_note` for each flagged item.
 The facts behind it (how often the user and property were flagged, repeats, the
 property's rank in the portfolio) are computed in Python by flag_exceptions.py and
@@ -51,7 +57,27 @@ from flag_exceptions import (  # noqa: E402
 )
 
 DEMO_PREFIX = "[DEMO]"  # canned sample notes (demo mode)
-AUTO_PREFIX = "[AUTO]"  # template note built from the history facts when the AI note is unavailable
+AUTO_PREFIX = "[AUTO]"  # template fallback: reason notes from fired rules, context notes from history facts
+REASON_MAX_LEN = 400
+REASON_RETRY_SYSTEM = (
+    "You rewrite one-sentence reason notes for hotel rate-override exceptions in an internal audit. "
+    "Use only the fired rules and the facts provided. Return JSON only."
+)
+RULE_SHORT_NAMES = {
+    "R01_AFTER_HOURS": "after-hours override",
+    "R02_LARGE_VARIANCE": "large rate variance",
+    "R03_MODERATE_VARIANCE": "moderate rate variance",
+    "R04_MISSING_APPROVAL": "missing approval",
+    "R05_ELEVATED_USER_VOLUME": "elevated user volume",
+}
+# A keyword may appear in the reason note only if one of its authorizing rules fired.
+CONDITION_KEYWORDS = [
+    (("after-hours", "after hours", "afterhours"), ("R01_AFTER_HOURS",)),
+    (("missing approval",), ("R04_MISSING_APPROVAL",)),
+    (("large variance", "large-variance"), ("R02_LARGE_VARIANCE",)),
+    (("moderate variance", "moderate-variance"), ("R03_MODERATE_VARIANCE",)),
+    (("elevated user volume", "elevated volume", "peak user"), ("R05_ELEVATED_USER_VOLUME",)),
+]
 
 
 def _redact(text: str, key: str | None) -> str:
@@ -77,6 +103,7 @@ def build_prompt(rows: list[dict]) -> str:
                 "approval_recorded": row["approval_recorded"],
                 "user_overrides_last_7_days": row["user_overrides_last_7_days"],
                 "rules_fired": row["rules_fired"],
+                "fired_rules": fired_rule_labels(row),
                 "risk_score": row["risk_score"],
                 "risk_tier": row["risk_tier"],
             }
@@ -84,9 +111,11 @@ def build_prompt(rows: list[dict]) -> str:
     instructions = {
         "role": "You are assisting an internal-audit review of hotel front-desk rate overrides.",
         "task": (
-            "Rank the exceptions by the combined strength of the control signals "
-            "(after-hours posting, size of the rate concession, missing approval, "
-            "and elevated user volume). Do not invent facts. Use only the fields provided."
+            "Rank the exceptions by the combined strength of the control signals that actually fired "
+            "(see each item's fired_rules). Do not invent facts. Use only the fields provided. "
+            "ai_note must cite only fired rules and the numeric fields given; do not mention a "
+            "control condition that did not fire (for example, do not say after-hours or missing "
+            "approval unless that rule is in fired_rules)."
         ),
         "output": (
             "Return ONLY valid JSON with this shape: "
@@ -281,8 +310,12 @@ _WORDS = {
 
 
 def _numbers(text: str) -> set[float]:
-    """Digits and spelled-out counts (three, third, twice) found in the text."""
-    found = {float(m) for m in _NUM.findall(text)}
+    """Digits and spelled-out counts (three, third, twice) found in the text.
+
+    Comma-grouped amounts like $49,744 are treated as a single number (49744).
+    """
+    cleaned = re.sub(r"(?<!\d)(\d{1,3}(?:,\d{3})+(?:\.\d+)?)", lambda m: m.group(1).replace(",", ""), text)
+    found = {float(m) for m in _NUM.findall(cleaned)}
     found |= {float(_WORDS[w]) for w in re.findall(r"[a-z]+", text.lower()) if w in _WORDS}
     return found
 
@@ -301,6 +334,244 @@ def grounded_context(note: str, row: dict, facts: dict) -> bool:
         history_fact_lines(facts) + [str(row.get("reasons", "")), str(row.get("timestamp", "")), row["override_id"]]
     )
     return _numbers(note) <= _numbers(allowed)
+
+
+def fired_ids(row: dict) -> list[str]:
+    return [i for i in str(row.get("rules_fired") or "").split("|") if i]
+
+
+def fired_rule_labels(row: dict) -> list[dict]:
+    """Short names for the rules that fired on this row, in rules-fired order."""
+    return [{"id": rid, "name": RULE_SHORT_NAMES.get(rid, rid)} for rid in fired_ids(row)]
+
+
+def _normalize_phrase(text: str) -> str:
+    return re.sub(r"\s+", " ", text.lower().replace("-", " ")).strip()
+
+
+def _has_phrase(note: str, phrase: str) -> bool:
+    hay = _normalize_phrase(note)
+    pat = r"(?<![a-z0-9])" + re.escape(_normalize_phrase(phrase)) + r"(?![a-z0-9])"
+    return re.search(pat, hay) is not None
+
+
+def unfired_condition_mentions(note: str, row: dict) -> list[str]:
+    """Keyword phrases in the note that belong to a rule that did not fire."""
+    fired = set(fired_ids(row))
+    bad: list[str] = []
+    for phrases, rules in CONDITION_KEYWORDS:
+        if fired.intersection(rules):
+            continue
+        for phrase in phrases:
+            if _has_phrase(note, phrase):
+                bad.append(phrase)
+                break
+    return bad
+
+
+def reason_fact_lines(row: dict) -> list[str]:
+    """Facts the reason note may cite: fired-rule names and the key row fields."""
+    names = ", ".join(f["name"] for f in fired_rule_labels(row)) or "none"
+    return [
+        f"Fired rules: {names}.",
+        f"Override {row.get('override_id', '')} by {row.get('user_id', '')} at {row.get('property_id', '')}, "
+        f"{row.get('timestamp', '')}, {row.get('shift', '')} shift.",
+        f"Original rate {row.get('original_rate', '')}, override rate {row.get('override_rate', '')}, "
+        f"variance {row.get('variance_amount', '')} ({row.get('variance_pct', '')}%).",
+        f"Approval recorded: {row.get('approval_recorded', '')}.",
+        f"User overrides in the last 7 days: {row.get('user_overrides_last_7_days', '')}.",
+        f"Risk score {row.get('risk_score', '')} ({row.get('risk_tier', '')}).",
+        f"Reasons: {row.get('reasons', '')}.",
+    ]
+
+
+def reason_allowed_text(row: dict) -> str:
+    """Text whose numbers a reason note is allowed to cite."""
+    parts = list(reason_fact_lines(row))
+    for item in fired_rule_labels(row):
+        parts.append(item["id"])
+        parts.append(item["name"])
+    for key in ("override_id", "user_id", "property_id", "timestamp", "rank", "ai_rank"):
+        if row.get(key) not in (None, ""):
+            parts.append(str(row[key]))
+    for key in ("original_rate", "override_rate", "variance_amount", "variance_pct",
+                "user_overrides_last_7_days", "risk_score"):
+        raw = row.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            parts.append(str(int(round(float(raw)))))
+        except (TypeError, ValueError):
+            pass
+    return " ".join(parts)
+
+
+def reason_template_note(row: dict) -> str:
+    """Deterministic one-sentence reason built only from the rules that fired."""
+    fired = set(fired_ids(row))
+    bits: list[str] = []
+    vp = row.get("variance_pct", "")
+    vol = row.get("user_overrides_last_7_days", "")
+    if "R02_LARGE_VARIANCE" in fired:
+        bits.append(f"large variance of {vp}%")
+    elif "R03_MODERATE_VARIANCE" in fired:
+        bits.append(f"moderate variance of {vp}%")
+    if "R04_MISSING_APPROVAL" in fired:
+        bits.append("missing approval")
+    if "R01_AFTER_HOURS" in fired:
+        bits.append("after-hours posting")
+    if "R05_ELEVATED_USER_VOLUME" in fired:
+        bits.append(f"elevated user volume of {vol}")
+    if not bits:
+        bits.append(f"a risk score of {row.get('risk_score', '')}")
+    if len(bits) == 1:
+        body = bits[0][0].upper() + bits[0][1:]
+    elif len(bits) == 2:
+        body = bits[0][0].upper() + bits[0][1:] + " and " + bits[1]
+    else:
+        body = bits[0][0].upper() + bits[0][1:] + ", " + ", ".join(bits[1:-1]) + ", and " + bits[-1]
+    return body + "."
+
+
+def reason_check(note: str, row: dict) -> str | None:
+    """Return a short rejection reason, or None if the note is acceptable."""
+    if not note or "\n" in note:
+        return "empty or multi-line"
+    if len(note) > REASON_MAX_LEN:
+        return "too long"
+    bad = unfired_condition_mentions(note, row)
+    if bad:
+        return "unfired condition: " + ", ".join(bad)
+    extra = _numbers(note) - _numbers(reason_allowed_text(row))
+    if extra:
+        shown = ", ".join(str(int(n)) if n == int(n) else str(n) for n in sorted(extra))
+        return "invented number: " + shown
+    return None
+
+
+def grounded_reason(note: str, row: dict) -> bool:
+    """True if the reason note cites only fired rules and numbers present in the row facts."""
+    return reason_check(note, row) is None
+
+
+def build_reason_retry_prompt(rows: list[dict], rejections: list[dict]) -> str:
+    """Ask the model to rewrite only the rejected reason notes, without changing ranks."""
+    by_row = {r["override_id"]: r for r in rows}
+    exceptions = []
+    for rec in rejections:
+        row = by_row[rec["id"]]
+        exceptions.append(
+            {
+                "override_id": rec["id"],
+                "previous_note": rec.get("note", ""),
+                "rejection_reason": rec["reason"],
+                "fired_rules": fired_rule_labels(row),
+                "facts": reason_fact_lines(row),
+            }
+        )
+    return json.dumps(
+        {
+            "role": "You are assisting an internal-audit review of hotel front-desk rate overrides.",
+            "task": (
+                "Rewrite ai_note for each exception. Use only the fired rules and the facts provided. "
+                "Do not mention a control condition that did not fire. Do not invent numbers. "
+                "Keep each note to one sentence. Do not change ranks."
+            ),
+            "output": (
+                'Return ONLY valid JSON: {"items": [{"override_id": "OV0000", "ai_note": "one sentence"}]}.'
+            ),
+            "exceptions": exceptions,
+        },
+        indent=2,
+    )
+
+
+def parse_reason_items(content: str) -> dict[str, str]:
+    """Parse a retry response into {override_id: ai_note}."""
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    data = json.loads(text)
+    bundle = data["items"] if isinstance(data, dict) else data
+    out: dict[str, str] = {}
+    for item in bundle:
+        oid = str(item.get("override_id", "")).strip()
+        note = " ".join(str(item.get("ai_note", "")).split())
+        if oid and note:
+            out[oid] = note
+    return out
+
+
+def apply_reason_check(
+    rows: list[dict],
+    items: list[dict],
+    *,
+    mode: str,
+    model: str,
+    base_url: str,
+    key: str | None,
+) -> tuple[list[dict], dict]:
+    """Grounding-check ai_note on each item. Retry failures once (live only), then [AUTO] template.
+
+    Never raises. Does not change ai_rank. The retry is part of the same run (no extra cap claim).
+    """
+    log = {
+        "rejected": [],
+        "retried": [],
+        "retry_raw": None,
+        "retry_error": None,
+        "accepted_on_retry": [],
+        "template_fallback": [],
+    }
+    by_row = {r["override_id"]: r for r in rows}
+
+    def with_rank(item: dict) -> dict:
+        row = dict(by_row[item["override_id"]])
+        if item.get("ai_rank") is not None:
+            row["ai_rank"] = item["ai_rank"]
+        return row
+
+    pending: dict[str, dict] = {}
+    for item in items:
+        why = reason_check((item.get("ai_note") or "").strip(), with_rank(item))
+        if why:
+            rec = {
+                "id": item["override_id"],
+                "reason": why,
+                "note": (item.get("ai_note") or "").strip(),
+            }
+            log["rejected"].append(rec)
+            pending[item["override_id"]] = rec
+
+    if pending and mode != "mock" and key:
+        log["retried"] = list(pending)
+        parsed: dict[str, str] = {}
+        try:
+            prompt = build_reason_retry_prompt(rows, list(pending.values()))
+            raw = call_grok(
+                prompt, model=model, base_url=base_url, api_key=key, system=REASON_RETRY_SYSTEM
+            )
+            log["retry_raw"] = raw
+            parsed = parse_reason_items(raw)
+        except Exception as exc:  # non-blocking
+            log["retry_error"] = _redact(str(exc), key)
+        for oid in list(pending):
+            new_note = parsed.get(oid, "")
+            item = next(i for i in items if i["override_id"] == oid)
+            if new_note and reason_check(new_note, with_rank({**item, "ai_note": new_note})) is None:
+                item["ai_note"] = new_note
+                log["accepted_on_retry"].append(oid)
+                pending.pop(oid)
+
+    for item in items:
+        if item["override_id"] in pending:
+            item["ai_note"] = f"{AUTO_PREFIX} {reason_template_note(with_rank(item))}"
+            log["template_fallback"].append(item["override_id"])
+    return items, log
+
 
 
 def template_note(row: dict) -> str:
@@ -530,6 +801,15 @@ def run(
                 raise
             rank_error = _redact(str(exc), key)
 
+    reason_log = {
+        "rejected": [], "retried": [], "retry_raw": None, "retry_error": None,
+        "accepted_on_retry": [], "template_fallback": [],
+    }
+    if items is not None:
+        items, reason_log = apply_reason_check(
+            rows, items, mode=ctx_mode, model=model, base_url=base_url, key=key
+        )
+
     # Second, independent AI use: history/peer context notes. Never raises.
     ctx = context_step(rows, mode=ctx_mode, model=model, base_url=base_url, key=key)
 
@@ -590,6 +870,7 @@ def run(
         "raw_response": raw_response,
         "error": rank_error,
         "item_count": len(items or []),
+        "reason_check": reason_log,
         "context": context_log,
     }
     log_path = write_llm_log(log_dir, log_payload)

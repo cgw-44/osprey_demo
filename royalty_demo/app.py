@@ -115,6 +115,14 @@ PAGE_CSS = """
 /* Vega/Altair tooltips: keep the key label at the top of a multi-line value. */
 #vg-tooltip-element td.key,
 #vg-tooltip-element tr td:first-child {vertical-align: top;}
+/* Dataset note at the bottom of the Raw data tab (presenter crib for the source system). */
+.demo-note {background: rgba(124,156,196,0.07); border: 1px solid rgba(124,156,196,0.30);
+        border-left: 3px solid #7C9CC4; border-radius: 0 6px 6px 0;
+        padding: 0.6rem 0.95rem 0.7rem; margin: 1.1rem 0 0.2rem 0;}
+.demo-note-label {display: inline-block; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.07em;
+        text-transform: uppercase; color: #7C9CC4; border: 1px solid rgba(124,156,196,0.45);
+        border-radius: 999px; padding: 0.02rem 0.55rem; margin: 0 0 0.4rem 0;}
+.demo-note-text {font-size: 0.86rem; line-height: 1.5; color: #C9D1D9; margin: 0;}
 </style>
 """
 
@@ -644,6 +652,75 @@ def show_detail(row: dict, config: dict, rank_total: int = 0) -> None:
         st.dataframe(full, hide_index=True, width="stretch")
 
 
+# Plain-language "demo note" shown at the bottom of the Raw data tab; it changes with the Dataset
+# selection. Keyed by the Dataset option label so the wording is easy to edit. Counts and period
+# ranges are filled in from the data at run time.
+DATASET_NOTES = {
+    "Merged property-periods (reported + CRS)": (
+        "This view is not a separate source file: the demo builds it by lining up each franchisee's monthly "
+        "royalty statement with the central reservation system (CRS) record for the same property and month, "
+        "so both sides of the royalty calculation can be read together. This synthetic version has {rows:,} "
+        "property-months for {properties} franchises from {start} through {end}, including {missing} "
+        "property-months where the CRS shows room activity but no franchisee submission was received. The audit "
+        "agent applies the control rules to this combined population, and the on_lead_sheet column marks the "
+        "property-months that were flagged."
+    ),
+    "Franchisee-reported revenue": (
+        "This file stands in for the monthly royalty statements franchisees submit to the franchisor, which "
+        "report the room revenue and room nights the franchisee declares and the royalty and marketing fees it "
+        "paid. This synthetic version has {rows:,} submissions from {properties} franchises covering {start} "
+        "through {end}, with reported room revenue, reported room nights, royalty paid, marketing fee paid, and "
+        "submission date. The audit agent compares these reported amounts with the CRS and the contract master "
+        "to find revenue or fee mismatches, and treats a property-month with no row here as a missing "
+        "submission."
+    ),
+    "CRS revenue": (
+        "The central reservation system (CRS) is the brand's central booking system, which records reservations "
+        "made through the brand's channels; at a franchise company it provides an independent record of room "
+        "revenue and room nights for each franchised property. This synthetic version has {rows:,} "
+        "property-months for {properties} franchises from {start} through {end}, with CRS room revenue and CRS "
+        "room nights. The audit agent uses the CRS figures as the benchmark to check the revenue each "
+        "franchisee reported."
+    ),
+    "Contract master": (
+        "The contract master is the franchisor's register of franchise agreements; for each property it holds "
+        "the contracted royalty rate, marketing-fee percentage, revenue exclusions, ramp-up discounts, and the "
+        "dates those terms are in effect. This synthetic version has {rows:,} contracts across "
+        "{properties} franchises, with brand tier, royalty rate, marketing fee %, long-stay exclusion, ramp-up "
+        "discount and end period, and effective dates. The audit agent uses these terms to calculate the "
+        "royalty and marketing fee that should have been paid for each period."
+    ),
+}
+
+
+def _month_label(value: object) -> str:
+    ts = pd.to_datetime(str(value), errors="coerce")
+    return "" if pd.isna(ts) else ts.strftime("%B %Y")
+
+
+def dataset_note_facts(df: pd.DataFrame) -> dict:
+    """Counts and period range for the dataset note, read from the dataset as loaded (before filters)."""
+    facts = {"rows": len(df), "properties": int(df["property_id"].nunique())}
+    if "period" in df.columns and len(df):
+        periods = sorted(df["period"].dropna().astype(str).unique())
+        facts["start"], facts["end"] = _month_label(periods[0]), _month_label(periods[-1])
+    if "reported_room_revenue" in df.columns and "crs_room_revenue" in df.columns:
+        facts["missing"] = int((df["reported_room_revenue"].isna() & df["crs_room_revenue"].notna()).sum())
+    return facts
+
+
+def render_dataset_note(dataset: str, facts: dict) -> None:
+    """Subtle caption box describing the selected raw dataset (synthetic, and the real source it stands in for)."""
+    template = DATASET_NOTES.get(dataset)
+    if not template:
+        return
+    st.markdown(
+        '<div class="demo-note"><p class="demo-note-label">Synthetic data</p>'
+        f'<p class="demo-note-text">{html.escape(template.format(**facts))}</p></div>',
+        unsafe_allow_html=True,
+    )
+
+
 def render_raw_data(lead: pd.DataFrame) -> None:
     st.caption(
         "The source files exactly as loaded, before scoring. In the merged view, on_lead_sheet marks "
@@ -690,6 +767,7 @@ def render_raw_data(lead: pd.DataFrame) -> None:
         mime="text/csv",
         key="raw_download",
     )
+    render_dataset_note(dataset, dataset_note_facts(df))
 
 
 def render_sidebar() -> None:
