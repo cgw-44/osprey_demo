@@ -26,8 +26,8 @@ SECTION_NOTES = {
         "where that control is expected but not recorded."
     ),
     "inventory": (
-        "One row per AI use case, highest risk first; use the filters to narrow it, and tick a row "
-        "(left checkbox) to open its full record below."
+        "One row per AI use case, highest risk first; use the filters to narrow it, and click anywhere "
+        "on a row to open its drill-down page."
     ),
     "export": (
         "The download contains the filtered rows only, with the calculated tier, score, review due date, "

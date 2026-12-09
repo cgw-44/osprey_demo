@@ -244,11 +244,10 @@ def gap_chart(df: pd.DataFrame) -> alt.LayerChart | None:
 def render_sidebar() -> date:
     with st.sidebar:
         st.markdown("### Inventory")
-        as_of = st.date_input(
-            "As-of date",
-            value=logic.AS_OF_DEFAULT,
-            help=ht.AS_OF_HELP,
-        )
+        if "as_of_input" not in st.session_state:
+            st.session_state["as_of_input"] = st.session_state.get("saved_as_of", logic.AS_OF_DEFAULT)
+        as_of = st.date_input("As-of date", help=ht.AS_OF_HELP, key="as_of_input")
+        st.session_state["saved_as_of"] = as_of
         st.caption(
             "Review cadence by tier: Critical 90 days, High 180 days, Medium and Low 365 days. "
             "A use case with no review on record counts as overdue."
@@ -295,16 +294,18 @@ def render_how_it_works() -> None:
 
 def render_filters(df: pd.DataFrame) -> pd.DataFrame:
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    tiers = c1.multiselect("Risk tier", logic.TIERS[::-1], placeholder="All tiers", help=ht.JARGON_HELP["Risk tier"])
-    autonomy = c2.multiselect("Autonomy", list(logic.AUTONOMY_POINTS), placeholder="All", help=ht.JARGON_HELP["Autonomy"])
+    restore_filters()
+    tiers = c1.multiselect("Risk tier", logic.TIERS[::-1], placeholder="All tiers", help=ht.JARGON_HELP["Risk tier"], key="f_tier")
+    autonomy = c2.multiselect("Autonomy", list(logic.AUTONOMY_POINTS), placeholder="All", help=ht.JARGON_HELP["Autonomy"], key="f_autonomy")
     impact = c3.multiselect(
-        "Customer / franchisee impact", list(logic.IMPACT_POINTS), placeholder="All", help=ht.JARGON_HELP["Impact"]
+        "Customer / franchisee impact", list(logic.IMPACT_POINTS), placeholder="All", help=ht.JARGON_HELP["Impact"], key="f_impact"
     )
     status = c4.multiselect(
-        "Review status", ["Approved", "In review", "Not reviewed", "Remediation"], placeholder="All"
+        "Review status", ["Approved", "In review", "Not reviewed", "Remediation"], placeholder="All", key="f_status"
     )
-    owner = c5.selectbox("Owner", ["All", "Has owner", "No owner"])
-    overdue = c6.selectbox("Review", ["All", "Overdue", "Current"])
+    owner = c5.selectbox("Owner", ["All", "Has owner", "No owner"], key="f_owner")
+    overdue = c6.selectbox("Review", ["All", "Overdue", "Current"], key="f_review")
+    save_filters()
     out = df
     if tiers:
         out = out[out["risk_tier"].isin(tiers)]
@@ -462,12 +463,44 @@ def render_detail(rec: pd.Series) -> None:
                 )
 
 
-def selected_row_index(event: object) -> int | None:
-    try:
-        rows = event.selection.rows  # type: ignore[attr-defined]
-    except Exception:
-        return None
-    return int(rows[0]) if rows else None
+def selected_row_index(event) -> int | None:
+    """Row position from a single-cell (or single-row) dataframe selection (same helper as the other two apps)."""
+    sel = (event or {}).get("selection") or {}
+    cells = sel.get("cells") or []
+    if cells:
+        return int(cells[0][0])
+    rows = sel.get("rows") or []
+    if rows:
+        return int(rows[0])
+    return None
+
+
+# Drill-down navigation. The other two apps open a detail dialog from a single-cell click; this app
+# opens a full drill-down page instead, with a Back control. The table key carries a nonce that is
+# bumped when leaving the drill-down, so the cell highlight clears (same trick as their on_dismiss).
+def open_drilldown(use_case_id: str) -> None:
+    st.session_state["drilldown_id"] = use_case_id
+
+
+def close_drilldown() -> None:
+    st.session_state["drilldown_id"] = None
+    st.session_state["table_nonce"] = int(st.session_state.get("table_nonce") or 0) + 1
+
+
+# Filter widgets lose their state when they are not drawn (on the drill-down page). Keep a shadow copy
+# so the dashboard comes back with the same filters.
+FILTER_DEFAULTS = {"f_tier": [], "f_autonomy": [], "f_impact": [], "f_status": [], "f_owner": "All", "f_review": "All"}
+
+
+def restore_filters() -> None:
+    for k, default in FILTER_DEFAULTS.items():
+        if k not in st.session_state:
+            st.session_state[k] = st.session_state.get("saved_" + k, default)
+
+
+def save_filters() -> None:
+    for k in FILTER_DEFAULTS:
+        st.session_state["saved_" + k] = st.session_state.get(k, FILTER_DEFAULTS[k])
 
 
 def export_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -489,6 +522,12 @@ def render() -> None:
 
     st.title(APP_TITLE)
     st.caption(APP_BLURB)
+
+    drill = st.session_state.get("drilldown_id")
+    if drill and drill in set(inv["use_case_id"]):
+        render_drilldown(inv, str(drill), as_of)
+        return
+
 
     total = len(inv)
     n_hc = int(inv["risk_tier"].isin(["High", "Critical"]).sum())
@@ -542,7 +581,8 @@ def render() -> None:
 
     view = table_view(filtered)
     styled = view.style.map(tier_style, subset=["Risk tier"]).map(style_flags, subset=["Owner", "Overdue"])
-    key = "inv_table_" + "|".join([str(len(filtered)), "".join(filtered["use_case_id"].str[-3:]), as_of.isoformat()])
+    nonce = int(st.session_state.get("table_nonce") or 0)
+    key = "inv_table_" + "|".join([str(len(filtered)), "".join(filtered["use_case_id"].str[-3:]), as_of.isoformat(), str(nonce)])
     event = st.dataframe(
         styled,
         hide_index=True,
@@ -563,7 +603,7 @@ def render() -> None:
             "Control gaps": st.column_config.NumberColumn(help=ht.JARGON_HELP["Control gaps"], format="%d"),
         },
         on_select="rerun",
-        selection_mode="single-row",
+        selection_mode="single-cell",
         key=key,
     )
     legend = "".join(
@@ -586,18 +626,23 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
+    idx = selected_row_index(event)
+    if idx is not None and idx < len(filtered):
+        open_drilldown(str(filtered.iloc[idx]["use_case_id"]))
+        st.rerun()
+
+
+def render_drilldown(inv: pd.DataFrame, use_case_id: str, as_of: date) -> None:
+    """Full-page drill-down for one use case, with a Back control to the dashboard."""
+    if st.button("← Back to dashboard", key="back_to_dashboard"):
+        close_drilldown()
+        st.rerun()
     heading("Use-case detail")
     section_note("detail")
-    idx = selected_row_index(event)
-    ids = filtered["use_case_id"].tolist()
-    labels = {r.use_case_id: f"{r.use_case_id} \u00b7 {r.name}" for r in filtered.itertuples()}
-    if idx is not None and idx < len(ids):
-        chosen = ids[idx]
-    else:
-        chosen = st.selectbox(
-            "Choose a use case (or tick a row above)", ids, format_func=lambda i: labels[i], key="pick_" + key
-        )
-    render_detail(filtered[filtered["use_case_id"] == chosen].iloc[0])
-
+    render_detail(inv[inv["use_case_id"] == use_case_id].iloc[0])
+    st.divider()
+    if st.button("← Back to dashboard", key="back_to_dashboard_bottom"):
+        close_drilldown()
+        st.rerun()
 
 render()
