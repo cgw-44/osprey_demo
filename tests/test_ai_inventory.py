@@ -100,3 +100,26 @@ def test_inventory_csv_expected_shape():
     assert (df["owner"].str.strip() == "").sum() == 2
     assert int(df["overdue"].sum()) == 5
     assert "risk_tier" not in pd.read_csv(Path(L.__file__).with_name("ai_inventory.csv")).columns  # tier is calculated
+
+
+def _inventory():
+    return L.enrich(pd.read_csv(Path(L.__file__).with_name("ai_inventory.csv"), keep_default_na=False), AS_OF)
+
+
+def test_ai007_rate_guardrails_and_human_review_gap():
+    df = _inventory()
+    rec = df[df["use_case_id"] == "AI-007"].iloc[0]
+    assert "Rate guardrails (floor/ceiling)" in rec["current_controls"]
+    assert "Human review checkpoint" not in rec["current_controls"]
+    assert rec["control_gap_count"] == 7
+    assert "Human review checkpoint" in rec["control_gaps"]
+    assert int(df["control_gap_count"].sum()) == 50
+
+
+def test_other_controls_outside_expected_set():
+    df = _inventory()
+    rec = df[df["use_case_id"] == "AI-007"].iloc[0]
+    assert L.other_controls(rec, rec["risk_tier"]) == ["Rate guardrails (floor/ceiling)"]
+    # a library control that is not expected at a Low tier is also reported as an extra control
+    low = row("Human-in-loop", "None", "Low", "Internal", current_controls="Human review checkpoint; Bias and accuracy testing")
+    assert L.other_controls(low, "Low") == ["Bias and accuracy testing"]

@@ -98,6 +98,7 @@ PAGE_CSS = """
         text-transform: uppercase; color: #7C9CC4; border: 1px solid rgba(124,156,196,0.45);
         border-radius: 999px; padding: 0.02rem 0.55rem; margin: 0 0 0.4rem 0;}
 .demo-note-text {font-size: 0.86rem; line-height: 1.5; color: #C9D1D9; margin: 0;}
+.other-ctl {font-size: 0.88rem; color: #C9D1D9; margin: 0.2rem 0 0.6rem 0;}
 .ref-item {font-size: 0.88rem; line-height: 1.5; color: #E1E6EC;}
 </style>
 """
@@ -444,6 +445,13 @@ def render_detail(rec: pd.Series) -> None:
 
     st.markdown("**Expected controls by NIST AI RMF function**")
     section_note("controls")
+    others = logic.other_controls(rec, result.tier)
+    if others:
+        st.markdown(
+            f'<div class="other-ctl"><b>Other controls in place:</b> {esc("; ".join(others))}'
+            f'{info_icon(ht.OTHER_CONTROLS_HELP)}</div>',
+            unsafe_allow_html=True,
+        )
     cols = st.columns(4)
     for col, fn in zip(cols, logic.FUNCTIONS):
         with col:

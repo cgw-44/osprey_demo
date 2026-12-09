@@ -218,6 +218,17 @@ def current_control_names(row: Mapping[str, Any]) -> list[str]:
     return [part.strip() for part in _clean(row.get("current_controls", "")).split(";") if part.strip()]
 
 
+def other_controls(row: Mapping[str, Any], tier_name: str) -> list[str]:
+    """Controls listed in Current Controls that are not expected at this tier.
+
+    Includes controls outside the expected-control library (e.g. "Rate guardrails (floor/ceiling)") and
+    library controls that are only expected at a higher tier. They are shown as extra controls in place and
+    never counted as gaps.
+    """
+    expected = {CONTROL_BY_ID[cid]["name"] for cid in expected_control_ids(row, tier_name)}
+    return [name for name in current_control_names(row) if name not in expected]
+
+
 def control_status(row: Mapping[str, Any], tier_name: str) -> list[dict[str, Any]]:
     """One record per expected control, with present = True or False.
 

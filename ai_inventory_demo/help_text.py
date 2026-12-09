@@ -244,3 +244,9 @@ SYNTHETIC_DATA_NOTE = (
     "maintained spreadsheet, and is typically owned by the AI governance, risk or compliance function, with internal "
     "audit using it to plan and scope reviews."
 )
+
+OTHER_CONTROLS_HELP = (
+    "Controls listed in Current Controls that are not part of the expected set for this tier, either because "
+    "they are specific to the use case (e.g. rate guardrails) or only expected at a higher tier. "
+    "They are noted as extra controls in place and are not counted as gaps."
+)
