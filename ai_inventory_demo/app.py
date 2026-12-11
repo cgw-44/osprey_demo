@@ -66,8 +66,8 @@ PAGE_CSS = """
         letter-spacing: 0.05em;}
 [data-testid="stMetricValue"] {font-size: 1.4rem;}
 .legend {font-size: 0.8rem; opacity: 0.85; margin: 0.15rem 0 0.6rem 0;}
-.legend span {padding: 0.05rem 0.55rem; border-radius: 4px; margin: 0 0.3rem; font-weight: 600;}
-.pill {display: inline-block; padding: 0.05rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
+.legend span {display: inline-block; white-space: nowrap; padding: 0.05rem 0.55rem; border-radius: 4px; margin: 2px 0.3rem; font-weight: 600;}
+.pill {display: inline-block; white-space: nowrap; padding: 0.05rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
         font-weight: 600;}
 /* Callout card (same gold accent as the AI Results card in the other two apps). */
 .callout {background: rgba(232,185,35,0.08); border-left: 3px solid #E8B923;
