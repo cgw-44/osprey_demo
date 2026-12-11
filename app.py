@@ -113,6 +113,23 @@ PAGE_CSS = """
         text-transform: uppercase; color: #7C9CC4; border: 1px solid rgba(124,156,196,0.45);
         border-radius: 999px; padding: 0.02rem 0.55rem; margin: 0 0 0.4rem 0;}
 .demo-note-text {font-size: 0.86rem; line-height: 1.5; color: #C9D1D9; margin: 0;}
+/* Phones and unfolded foldables: tighter page padding, 2-up KPI tiles, long text wraps. */
+@media (max-width: 768px) {
+.block-container {padding-top: 1.4rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem;}
+.block-container h1 {font-size: 1.4rem !important;}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {flex-wrap: wrap !important; gap: 0.5rem !important;}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] {
+        flex: 1 1 calc(50% - 0.5rem) !important; min-width: calc(50% - 0.5rem) !important; width: calc(50% - 0.5rem) !important;}
+[data-testid="stMetric"] {padding: 0.4rem 0.65rem;}
+[data-testid="stMetricValue"] {font-size: 1.15rem;}
+[data-testid="stMetricLabel"] p {font-size: 0.66rem;}
+.legend {line-height: 2.1;}
+.ai-summary {padding: 0.6rem 0.8rem 0.7rem;}
+.ai-summary-field {flex-direction: column; gap: 0.05rem; margin-top: 0.4rem;}
+.ai-summary-footer {flex-wrap: wrap;}
+.ai-summary-text {font-size: 0.9rem; overflow-wrap: anywhere;}
+.demo-note {padding: 0.55rem 0.75rem 0.65rem;}
+}
 </style>
 """
 
@@ -373,8 +390,9 @@ def legend_html() -> str:
     )
 
 
-def rules_chart(rules: dict, lead: pd.DataFrame) -> alt.Chart:
-    """Horizontal bars, one single-line label per rule, sorted by rule ID (same in both apps)."""
+def rules_chart(rules: dict, lead: pd.DataFrame) -> alt.LayerChart:
+    """Horizontal bars, sorted by rule ID. Each rule's name sits on its own line above its bar so the
+    chart reads the same on a phone and a desktop (the bar never gets squeezed by a long axis label)."""
     fired = lead["rules_fired"].fillna("") if "rules_fired" in lead.columns else pd.Series(dtype=str)
     rows = []
     for rule in sorted(rules["rules"], key=lambda r: r["id"]):
@@ -388,29 +406,25 @@ def rules_chart(rules: dict, lead: pd.DataFrame) -> alt.Chart:
             }
         )
     data = pd.DataFrame(rows)
-    return (
-        alt.Chart(data)
-        .mark_bar(color=ACCENT, cornerRadiusEnd=3, size=14)
-        .encode(
-            y=alt.Y(
-                "label:N",
-                sort=data["label"].tolist(),
-                title=None,
-                axis=alt.Axis(labelLimit=480, ticks=False, domain=False),
-            ),
-            x=alt.X(
-                "exceptions:Q",
-                title=None,
-                axis=alt.Axis(tickMinStep=1, grid=False, labels=False, ticks=False, domain=False),
-            ),
-            tooltip=[
-                alt.Tooltip("rule_id:N", title="Rule ID"),
-                alt.Tooltip("description:N", title="Description"),
-                alt.Tooltip("exceptions:Q", title="Exceptions"),
-            ],
-        )
-        .properties(height=26 * len(data) + 8)
+    order = data["label"].tolist()
+    base = alt.Chart(data)
+    bars = base.mark_bar(color=ACCENT, cornerRadiusEnd=3, size=12).encode(
+        y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labels=False, ticks=False, domain=False)),
+        x=alt.X(
+            "exceptions:Q",
+            title=None,
+            axis=alt.Axis(tickMinStep=1, grid=False, labels=False, ticks=False, domain=False),
+        ),
+        tooltip=[
+            alt.Tooltip("rule_id:N", title="Rule ID"),
+            alt.Tooltip("description:N", title="Description"),
+            alt.Tooltip("exceptions:Q", title="Exceptions"),
+        ],
     )
+    names = base.mark_text(align="left", baseline="bottom", dy=-9, fontSize=12, color="#E1E6EC", limit=alt.ExprRef("width")).encode(
+        y=alt.Y("label:N", sort=order), x=alt.value(0), text="label:N"
+    )
+    return (bars + names).properties(height=alt.Step(36))
 
 
 def split_reasons(reasons: object, n: int) -> list[str]:

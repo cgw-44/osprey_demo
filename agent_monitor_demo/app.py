@@ -26,11 +26,16 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) in sys.path:
     sys.path.remove(str(ROOT))
 sys.path.insert(0, str(ROOT))  # this folder first, so its help_text is not shadowed by another app's
-sys.modules.pop("monitor_logic", None)  # a redeploy reruns this script in a live process
+sys.modules.pop("monitor_logic", None)
+sys.modules.pop("monitor_charts", None)  # a redeploy reruns this script in a live process
 sys.modules.pop("help_text", None)
 
 import monitor_logic as logic  # noqa: E402
 import help_text as ht  # noqa: E402
+from monitor_charts import (  # noqa: E402
+    ACCENT, AGENT_COLORS, AGENT_SHORT, GOLD, RUN_STATE_COLORS, STATUS_COLORS,
+    dismiss_chart, flag_chart, recon_chart, runs_strip_chart,
+)
 
 # The other apps this monitor watches and supports. Edit the URLs here if an app moves.
 DEMO_URLS = {
@@ -53,22 +58,12 @@ APP_BLURB = (
     "changes approved and re-tested."
 )
 SCOPE_NOTE = "Synthetic data only \u2014 no client data."
-ACCENT = "#7C9CC4"
-GOLD = "#E8B923"
-AGENT_COLORS = {logic.RATE: "#7C9CC4", logic.ROYALTY: "#B39DDB"}
 
-# Status colours tuned for the dark theme: (cell background, text, chart colour).
-STATUS_COLORS = {
-    "Alert": ("#7F1D1D", "#FECACA", "#C0392B"),
-    "Watch": ("#6B5A0E", "#FBE9A0", "#D9B13B"),
-    "Healthy": ("#14532D", "#BBF7D0", "#3FA066"),
-}
 # Trigger-cell shading, the same fills the rate-override and royalty apps use for rule-triggering values.
 TRIGGER_CSS = {
     "Alert": "background-color: #B91C1C; color: #FFFFFF; font-weight: 600;",
     "Watch": "background-color: #E8B923; color: #000000; font-weight: 600;",
 }
-RUN_STATE_COLORS = {"On schedule": "#3FA066", "Late start": "#D9B13B", "Failed": "#C0392B", "Missed": "#6B7280"}
 
 st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide")
 
@@ -128,6 +123,30 @@ PAGE_CSS = """
 .mini-v {font-size: 1.15rem; line-height: 1.25;}
 .mini-s {font-size: 0.68rem; color: #9CA3AF; line-height: 1.25;}
 .fu-item {font-size: 0.9rem; line-height: 1.5; color: #E1E6EC;}
+/* Phones and unfolded foldables: tighter page padding, 2-up KPI tiles, long text wraps. */
+@media (max-width: 768px) {
+.block-container {padding-top: 1.4rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem;}
+.block-container h1 {font-size: 1.4rem !important;}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {flex-wrap: wrap !important; gap: 0.5rem !important;}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] {
+        flex: 1 1 calc(50% - 0.5rem) !important; min-width: calc(50% - 0.5rem) !important; width: calc(50% - 0.5rem) !important;}
+[data-testid="stMetric"] {padding: 0.4rem 0.65rem;}
+[data-testid="stMetricValue"] {font-size: 1.15rem;}
+[data-testid="stMetricLabel"] p {font-size: 0.66rem;}
+.legend {line-height: 2.1;}
+.rec-grid {grid-template-columns: minmax(0, 1fr); gap: 0.05rem;}
+.rec-grid .k {padding-top: 0.45rem;}
+.rec-grid .v, .callout-text, .find-narr, .where-text, .fu-item {overflow-wrap: anywhere;}
+.tile-head {flex-wrap: wrap;}
+[data-testid="stHorizontalBlock"]:has(.tile-head) {flex-wrap: wrap !important;}
+[data-testid="stHorizontalBlock"]:has(.tile-head) > [data-testid="stColumn"] {flex: 1 1 100% !important; min-width: 100% !important; width: 100% !important;}
+.mini-grid {gap: 0.3rem;}
+.mini {padding: 0.35rem 0.4rem;}
+.mini-k {white-space: normal; overflow-wrap: anywhere;}
+.mini-v {font-size: 1rem;}
+.callout, .where-box, .demo-note, .find-card {padding: 0.55rem 0.75rem 0.65rem;}
+.find-narr {padding: 0.45rem 0.6rem;}
+}
 </style>
 """
 
@@ -232,137 +251,6 @@ def span_text(start: pd.Timestamp, end: pd.Timestamp) -> str:
 
 def pct(x: float, digits: int = 1) -> str:
     return "\u2014" if pd.isna(x) else f"{x * 100:.{digits}f}%"
-
-
-# ---------------------------------------------------------------------------------------------
-# Charts
-# ---------------------------------------------------------------------------------------------
-def x_scale(res: logic.MonitorResult, window: tuple | None = None) -> alt.Scale:
-    start = window[0] if window else res.runs["run_date"].min()
-    end = window[1] if window else pd.Timestamp(res.as_of)
-    return alt.Scale(domain=[start.strftime("%Y-%m-%d"), (end + pd.Timedelta(days=1)).strftime("%Y-%m-%d")])
-
-
-def x_axis(res: logic.MonitorResult, window: tuple | None = None) -> alt.X:
-    return alt.X("run_date:T", title=None, scale=x_scale(res, window), axis=alt.Axis(format="%b %d", grid=False, labelOverlap=True))
-
-
-def runs_strip_chart(res: logic.MonitorResult) -> alt.Chart:
-    d = res.run_status.copy()
-    d["delay"] = d["delay_min"].round(0)
-    return (
-        alt.Chart(d)
-        .mark_rect(stroke="#0E1217", strokeWidth=1)
-        .encode(
-            x=alt.X("yearmonthdate(run_date):O", title=None,
-                    axis=alt.Axis(format="%b %d", labelAngle=0, labelOverlap="parity", labelSeparation=14, ticks=False, domain=False)),
-            y=alt.Y("agent:N", title=None, axis=alt.Axis(labelLimit=200, ticks=False, domain=False)),
-            color=alt.Color(
-                "state:N",
-                scale=alt.Scale(domain=list(RUN_STATE_COLORS), range=list(RUN_STATE_COLORS.values())),
-                legend=alt.Legend(title=None, orient="bottom", direction="horizontal"),
-            ),
-            tooltip=[alt.Tooltip("agent:N", title="Agent"), alt.Tooltip("run_date:T", title="Day", format="%b %d, %Y"),
-                     alt.Tooltip("state:N", title="Run"), alt.Tooltip("delay:Q", title="Start delay (min)")],
-        )
-        .properties(height=alt.Step(34))
-    )
-
-
-def flag_chart(res: logic.MonitorResult, agent: str, window: tuple | None = None, height: int = 260) -> alt.LayerChart:
-    d = res.drift[res.drift["agent"] == agent].copy()
-    if window:
-        d = d[(d["run_date"] >= window[0]) & (d["run_date"] <= window[1])]
-    color = AGENT_COLORS[agent]
-    x = x_axis(res, window)
-    ymax = max(float(d["band_hi"].max(skipna=True) or 0), float(d["flag_rate"].max() or 0)) * 1.12 or 0.1
-    y_axis = alt.Axis(format="%", grid=True, gridOpacity=0.12, domain=False, ticks=False)
-    yscale = alt.Scale(domain=[0, ymax])
-    band_d = d.dropna(subset=["band_hi"])
-    band = alt.Chart(band_d).mark_area(opacity=0.20, color=ACCENT).encode(
-        x=x, y=alt.Y("band_lo:Q", title=None, scale=yscale, axis=y_axis), y2="band_hi:Q"
-    )
-    mean = alt.Chart(band_d).mark_line(strokeDash=[4, 3], color="#9CA3AF", opacity=0.8).encode(x=x, y=alt.Y("base_mean:Q", scale=yscale))
-    line = alt.Chart(d).mark_line(color=color, strokeWidth=2, point=alt.OverlayMarkDef(size=18, color=color)).encode(
-        x=x, y=alt.Y("flag_rate:Q", scale=yscale),
-        tooltip=[alt.Tooltip("run_date:T", title="Day", format="%b %d, %Y"),
-                 alt.Tooltip("flag_rate:Q", title="Flag rate", format=".1%"),
-                 alt.Tooltip("exceptions_flagged:Q", title="Flagged"),
-                 alt.Tooltip("records_processed:Q", title="Records processed"),
-                 alt.Tooltip("base_mean:Q", title="Baseline", format=".1%"),
-                 alt.Tooltip("band_hi:Q", title="Band upper", format=".1%")],
-    )
-    breach = alt.Chart(d[d["breach"] != ""]).mark_point(filled=True, size=90, stroke="#0E1217", strokeWidth=1).encode(
-        x=x, y=alt.Y("flag_rate:Q", scale=yscale),
-        color=alt.Color("breach_level:N", scale=alt.Scale(domain=["Watch", "Alert"], range=[STATUS_COLORS["Watch"][2], STATUS_COLORS["Alert"][2]]),
-                        legend=alt.Legend(title="Outside the band", orient="bottom", direction="horizontal")),
-        tooltip=[alt.Tooltip("run_date:T", title="Day", format="%b %d, %Y"), alt.Tooltip("breach:N", title="Type"),
-                 alt.Tooltip("flag_rate:Q", title="Flag rate", format=".1%")],
-    )
-    layers = [band, mean, line, breach]
-    gaps = res.run_status[(res.run_status["agent"] == agent) & res.run_status["state"].isin(["Missed", "Failed"])]
-    if window:
-        gaps = gaps[(gaps["run_date"] >= window[0]) & (gaps["run_date"] <= window[1])]
-    if len(gaps):
-        layers.append(alt.Chart(gaps).mark_rule(color="#C0392B", strokeDash=[3, 3], opacity=0.7).encode(
-            x=x, tooltip=[alt.Tooltip("run_date:T", title="Day", format="%b %d, %Y"), alt.Tooltip("state:N", title="Run")]))
-    ch = res.changes[res.changes["agent"] == agent]
-    if window:
-        ch = ch[(ch["change_date"] >= window[0]) & (ch["change_date"] <= window[1])]
-    if len(ch):
-        cdf = ch.rename(columns={"change_date": "run_date"})[["run_date", "change_id", "description"]]
-        layers.append(alt.Chart(cdf).mark_rule(color=GOLD, strokeDash=[2, 4], opacity=0.8).encode(
-            x=x, tooltip=[alt.Tooltip("run_date:T", title="Change date", format="%b %d, %Y"),
-                          alt.Tooltip("change_id:N", title="Change"), alt.Tooltip("description:N", title="What")]))
-    return alt.layer(*layers).resolve_scale(color="independent").properties(height=height)
-
-
-def dismiss_chart(res: logic.MonitorResult, window: tuple | None = None, agents: list[str] | None = None) -> alt.LayerChart:
-    d = res.dismiss.dropna(subset=["recent_rate"]).copy()
-    d = d[d["recent_n"] >= logic.THRESHOLDS["dismiss_min_dispositions"]]
-    if agents:
-        d = d[d["agent"].isin(agents)]
-    if window:
-        d = d[(d["run_date"] >= window[0]) & (d["run_date"] <= window[1])]
-    present = [a for a in logic.AGENTS if a in set(d["agent"])] or logic.AGENTS
-    scale = alt.Scale(domain=present, range=[AGENT_COLORS[a] for a in present])
-    x = x_axis(res, window)
-    y = alt.Y("recent_rate:Q", title=None, scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%", grid=True, gridOpacity=0.12, domain=False, ticks=False))
-    line = alt.Chart(d).mark_line(strokeWidth=2.5).encode(
-        x=x, y=y, color=alt.Color("agent:N", scale=scale, legend=alt.Legend(title=None, orient="bottom", direction="horizontal")),
-        tooltip=[alt.Tooltip("agent:N", title="Agent"), alt.Tooltip("run_date:T", title="Day", format="%b %d, %Y"),
-                 alt.Tooltip("recent_rate:Q", title="Dismiss rate (14 days)", format=".0%"),
-                 alt.Tooltip("base_rate:Q", title="Baseline", format=".0%"), alt.Tooltip("delta_pts:Q", title="Gap (points)", format="+.0f")])
-    base = alt.Chart(d.dropna(subset=["base_rate"])).mark_line(strokeDash=[4, 3], opacity=0.55).encode(
-        x=x, y=alt.Y("base_rate:Q", scale=alt.Scale(domain=[0, 1])), color=alt.Color("agent:N", scale=scale, legend=alt.Legend(title=None, orient="bottom", direction="horizontal")))
-    return (base + line).properties(height=260)
-
-
-def recon_chart(res: logic.MonitorResult) -> alt.LayerChart:
-    d = res.recon.copy()
-    d["gap_true"] = d["dollar_gap_pct"].abs()
-    d = d[d["gap_true"] > 0.005]
-    cap = 12.0
-    d["gap"] = d["gap_true"].clip(upper=cap)  # very large gaps are drawn at the cap; the tooltip shows the true value
-    x = x_axis(res)
-    yscale = alt.Scale(domain=[0, cap])
-    scale = alt.Scale(domain=logic.AGENTS, range=[AGENT_COLORS[a] for a in logic.AGENTS])
-    bars = alt.Chart(d).mark_bar(size=7, cornerRadiusEnd=2).encode(
-        x=x, y=alt.Y("gap:Q", title=None, scale=yscale, axis=alt.Axis(format=".0f", labelExpr="datum.value + '%'", grid=True, gridOpacity=0.12, domain=False, ticks=False)),
-        color=alt.Color("agent:N", scale=scale, legend=alt.Legend(title=None, orient="bottom", direction="horizontal")),
-        tooltip=[alt.Tooltip("agent:N", title="Agent"), alt.Tooltip("run_date:T", title="Day", format="%b %d, %Y"),
-                 alt.Tooltip("gap_true:Q", title="Dollars off (%)", format=".2f"),
-                 alt.Tooltip("record_gap:Q", title="Records short"), alt.Tooltip("record_gap_pct:Q", title="Records short (%)", format=".1f"),
-                 alt.Tooltip("recon_level:N", title="Level")])
-    t = logic.THRESHOLDS
-    rules = pd.DataFrame({"y": [t["recon_dollars_watch_pct"], t["recon_dollars_alert_pct"]], "label": ["Watch above 0.1%", "Alert above 1%"],
-                          "level": ["Watch", "Alert"]})
-    rule = alt.Chart(rules).mark_rule(strokeDash=[3, 3], opacity=0.8).encode(
-        y=alt.Y("y:Q", scale=yscale),
-        color=alt.Color("level:N", scale=alt.Scale(domain=["Watch", "Alert"], range=[STATUS_COLORS["Watch"][2], STATUS_COLORS["Alert"][2]]), legend=None))
-    text = alt.Chart(rules).mark_text(align="left", dx=4, dy=-6, fontSize=11, color="#9CA3AF").encode(
-        x=alt.value(2), y=alt.Y("y:Q", scale=yscale), text="label:N")
-    return alt.layer(rule, text, bars).resolve_scale(color="independent").properties(height=260)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -558,11 +446,19 @@ def render_inventory_tile() -> None:
         st.link_button("Open the AI Use-Case Inventory \u2197", DEMO_URLS["AI Use-Case Inventory"], width="stretch")
 
 
+# Short rule names keep the scorecard readable on a phone (the full names are in "How the checks work").
+RULE_SHORT = {
+    "MON-01": "Completeness", "MON-02": "Reconciliation", "MON-03": "Flag-rate drift",
+    "MON-04": "AI output checks", "MON-05": "Dismiss-rate trend", "MON-06": "Change control",
+}
+
+
 def render_scorecard(res: logic.MonitorResult) -> None:
     sc = res.scorecard.copy()
-    sc.insert(0, "Rule", [f"{rid} \u00b7 {logic.RULE_NAME[rid]}" for rid in sc.index])
+    sc.insert(0, "Rule", [f"{rid} \u00b7 {RULE_SHORT.get(rid, logic.RULE_NAME[rid])}" for rid in sc.index])
     styled = sc.style.map(level_style, subset=logic.AGENTS)
-    st.dataframe(styled, hide_index=True, width="stretch", height=36 * (len(sc) + 1) + 3)
+    cfg = {a: st.column_config.TextColumn(label=AGENT_SHORT[a], width="small") for a in logic.AGENTS}
+    st.dataframe(styled, hide_index=True, width="stretch", height=36 * (len(sc) + 1) + 3, column_config={"Rule": st.column_config.TextColumn(width=170), **cfg})
 
 
 def alerts_view(df: pd.DataFrame) -> pd.DataFrame:

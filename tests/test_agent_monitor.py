@@ -366,3 +366,97 @@ def test_every_drilldown_page_renders(res):
         assert "\u2190 Back to dashboard" in labels, alert_id
     at.button(key="back_to_dashboard").click().run()
     assert not at.exception and len(at.tabs) == 3
+
+
+# ---------------------------------------------------------------------------------------------
+# Chart tooltips: a hover must never show a raw null
+# ---------------------------------------------------------------------------------------------
+import math  # noqa: E402
+
+import monitor_charts as C  # noqa: E402
+
+
+def _tooltip_checks(spec: dict, datasets: dict, parent_data=None, path="chart") -> list[tuple[str, int]]:
+    """Walk a Vega-Lite spec; for each layer with a tooltip, assert every tooltip field is present and
+    non-null on every row of that layer's data. Returns (layer path, rows checked) for each tooltip layer."""
+    found = []
+    data = spec.get("data", parent_data)
+    enc = spec.get("encoding", {}) if isinstance(spec.get("mark"), (str, dict)) else {}
+    if "mark" in spec:
+        assert "tooltip" in enc, f"{path}: layer has no tooltip setting, so the default tooltip would list raw data fields"
+    tips = enc.get("tooltip")
+    if isinstance(tips, dict) and "value" in tips:
+        tips = None  # tooltip explicitly switched off for this layer
+    if tips:
+        tips = tips if isinstance(tips, list) else [tips]
+        rows = datasets[data["name"]] if "name" in data else data["values"]
+        for t in tips:
+            field = t["field"]
+            for i, row in enumerate(rows):
+                assert field in row, f"{path}: tooltip field {field!r} missing from row {i}"
+                v = row[field]
+                bad = v is None or (isinstance(v, float) and math.isnan(v)) or (isinstance(v, str) and v.strip().lower() in {"", "nan", "none", "null", "nat"})
+                assert not bad, f"{path}: tooltip field {field!r} is {v!r} on row {i}"
+        found.append((path, len(rows)))
+    for key in ("layer", "concat", "hconcat", "vconcat"):
+        for n, sub in enumerate(spec.get(key, [])):
+            found += _tooltip_checks(sub, datasets, data, f"{path}.{key}[{n}]")
+    return found
+
+
+def _check_chart(chart, label: str) -> int:
+    spec = chart.to_dict()
+    found = _tooltip_checks(spec, spec.get("datasets", {}), path=label)
+    return sum(1 for _, n in found if n)
+
+
+@pytest.fixture(scope="module")
+def tooltip_results(data):
+    out = {}
+    for as_of in (date(2026, 10, 5), date(2026, 11, 20), AS_OF):
+        out[as_of] = L.evaluate(data["runs"], data["changes"], data["val"], data["ref"], as_of)
+    return out
+
+
+def test_tooltips_have_no_nulls_on_every_dashboard_chart(tooltip_results):
+    checked = 0
+    for as_of, r in tooltip_results.items():
+        checked += _check_chart(C.runs_strip_chart(r), f"{as_of}/runs")
+        checked += _check_chart(C.recon_chart(r), f"{as_of}/recon")
+        for agent in L.AGENTS:
+            checked += _check_chart(C.flag_chart(r, agent), f"{as_of}/flag/{agent}")
+        checked += _check_chart(C.dismiss_chart(r), f"{as_of}/dismiss")
+    assert checked >= 20  # guards against a vacuous pass (every chart should contribute tooltip layers)
+
+
+def test_tooltips_have_no_nulls_in_early_windows_before_a_baseline_exists(res):
+    """The first weeks of history have no baseline or band, the case that used to show 'null'."""
+    first = pd.Timestamp(res.runs["run_date"].min())
+    window = (first, first + pd.Timedelta(days=12))
+    checked = 0
+    for agent in L.AGENTS:
+        checked += _check_chart(C.flag_chart(res, agent, window=window), f"early/flag/{agent}")
+    checked += _check_chart(C.dismiss_chart(res, window=window), "early/dismiss")
+    assert checked >= 2
+
+
+def test_tooltips_have_no_nulls_in_drill_down_windows(res):
+    last = pd.Timestamp(res.as_of)
+    for agent in L.AGENTS:
+        for days in (7, 21, 45):
+            window = (last - pd.Timedelta(days=days), last)
+            _check_chart(C.flag_chart(res, agent, window=window, height=240), f"drill/flag/{agent}/{days}")
+            _check_chart(C.dismiss_chart(res, window=window, agents=[agent]), f"drill/dismiss/{agent}/{days}")
+
+
+def test_tooltip_walker_catches_raw_nulls():
+    """The walker itself must fail on a NaN or None tooltip value (guards the guard)."""
+    import altair as alt
+
+    nan_chart = alt.Chart(pd.DataFrame({"x": [1, 2], "v": [1.0, float("nan")]})).mark_point().encode(
+        x="x:Q", y="v:Q", tooltip=[alt.Tooltip("v:Q")])
+    with pytest.raises(AssertionError):
+        _check_chart(nan_chart, "synthetic")
+    none_chart = alt.Chart(pd.DataFrame({"x": [1, 2], "t": ["a", None]})).mark_point().encode(x="x:Q", tooltip=["t:N"])
+    with pytest.raises(AssertionError):
+        _check_chart(none_chart, "synthetic")

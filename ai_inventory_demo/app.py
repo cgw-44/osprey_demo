@@ -114,6 +114,24 @@ PAGE_CSS = """
 .where-grid .v {color: #E1E6EC; line-height: 1.45;}
 .other-ctl {font-size: 0.88rem; color: #C9D1D9; margin: 0.2rem 0 0.6rem 0;}
 .ref-item {font-size: 0.88rem; line-height: 1.5; color: #E1E6EC;}
+/* Phones and unfolded foldables: tighter page padding, 2-up KPI tiles, long text wraps. */
+@media (max-width: 768px) {
+.block-container {padding-top: 1.4rem; padding-bottom: 2rem; padding-left: 1rem; padding-right: 1rem;}
+.block-container h1 {font-size: 1.4rem !important;}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) {flex-wrap: wrap !important; gap: 0.5rem !important;}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > [data-testid="stColumn"] {
+        flex: 1 1 calc(50% - 0.5rem) !important; min-width: calc(50% - 0.5rem) !important; width: calc(50% - 0.5rem) !important;}
+[data-testid="stMetric"] {padding: 0.4rem 0.65rem;}
+[data-testid="stMetricValue"] {font-size: 1.15rem;}
+[data-testid="stMetricLabel"] p {font-size: 0.66rem;}
+.legend {line-height: 2.1;}
+.rec-grid, .where-grid {grid-template-columns: minmax(0, 1fr); gap: 0.05rem;}
+.rec-grid .k, .where-grid .k {padding-top: 0.45rem;}
+.rec-grid .v, .where-grid .v, .callout-text, .ctl-why {overflow-wrap: anywhere;}
+.ctl {flex-wrap: wrap; gap: 0.2rem 0.6rem;}
+.ctl-flag {margin-left: 0;}
+.callout, .where-box, .demo-note {padding: 0.55rem 0.75rem 0.65rem;}
+}
 </style>
 """
 
@@ -228,15 +246,15 @@ def gap_chart(df: pd.DataFrame) -> alt.LayerChart | None:
     data = pd.DataFrame(rows).sort_values(["gaps", "control"], ascending=[False, True])
     base = alt.Chart(data)
     bars = (
-        base.mark_bar(cornerRadiusEnd=3, size=14)
+        base.mark_bar(cornerRadiusEnd=3, size=12)
         .encode(
             y=alt.Y("control:N", sort=data["control"].tolist(), title=None,
-                    axis=alt.Axis(labelLimit=320, labelOverlap=False, ticks=False, domain=False)),
+                    axis=alt.Axis(labels=False, ticks=False, domain=False)),
             x=alt.X("gaps:Q", title=None, axis=alt.Axis(tickMinStep=1, grid=False, labels=False, ticks=False, domain=False)),
             color=alt.Color(
                 "function:N",
                 scale=alt.Scale(domain=logic.FUNCTIONS, range=["#7C9CC4", "#B39DDB", "#E8B923", "#5FB3A8"]),
-                legend=alt.Legend(title="NIST AI RMF function", orient="bottom", direction="horizontal"),
+                legend=alt.Legend(title="NIST AI RMF function", orient="bottom", direction="horizontal", columns=2, labelLimit=160, symbolType="square"),
             ),
             tooltip=[
                 alt.Tooltip("control:N", title="Control"),
@@ -250,7 +268,10 @@ def gap_chart(df: pd.DataFrame) -> alt.LayerChart | None:
     labels = base.mark_text(align="left", dx=5, color="#E1E6EC", fontWeight=600).encode(
         y=alt.Y("control:N", sort=data["control"].tolist()), x="gaps:Q", text="gaps:Q"
     )
-    return (bars + labels).properties(height=26 * len(data) + 8)
+    names = base.mark_text(align="left", baseline="bottom", dy=-9, fontSize=12, color="#E1E6EC", limit=alt.ExprRef("width")).encode(
+        y=alt.Y("control:N", sort=data["control"].tolist()), x=alt.value(0), text="control:N"
+    )
+    return (bars + labels + names).properties(height=alt.Step(36))
 
 
 # ---------------------------------------------------------------------------------------------
