@@ -250,3 +250,9 @@ OTHER_CONTROLS_HELP = (
     "they are specific to the use case (e.g. rate guardrails) or only expected at a higher tier. "
     "They are noted as extra controls in place and are not counted as gaps."
 )
+
+WHERE_FOUND_HELP = (
+    "Illustrative sources for a real rollout: how this use case would be discovered, where its inventory "
+    "record would live and who owns it, and where evidence for its controls would come from. "
+    "The demo data is synthetic."
+)

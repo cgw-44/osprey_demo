@@ -123,3 +123,19 @@ def test_other_controls_outside_expected_set():
     # a library control that is not expected at a Low tier is also reported as an extra control
     low = row("Human-in-loop", "None", "Low", "Internal", current_controls="Human review checkpoint; Bias and accuracy testing")
     assert L.other_controls(low, "Low") == ["Bias and accuracy testing"]
+
+
+def test_every_use_case_has_where_found_text():
+    import where_found
+
+    ids = pd.read_csv(Path(L.__file__).with_name("ai_inventory.csv"), keep_default_na=False)["use_case_id"].tolist()
+    assert len(ids) == 14
+    for uid in ids:
+        info = where_found.WHERE_FOUND.get(uid)
+        assert info, f"{uid} has no 'Where you'd find it' text"
+        for key in ("discovery", "record", "evidence"):
+            assert info.get(key, "").strip(), f"{uid} missing {key}"
+    banned = ("osprey", "grok", "xai", "azure")
+    for uid, info in where_found.WHERE_FOUND.items():
+        text = " ".join(info.values()).lower()
+        assert not any(b in text for b in banned), uid

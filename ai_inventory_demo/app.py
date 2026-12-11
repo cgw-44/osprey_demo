@@ -26,10 +26,12 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 sys.modules.pop("inventory_logic", None)
-sys.modules.pop("help_text", None)  # a redeploy reruns this script in a live process
+sys.modules.pop("help_text", None)
+sys.modules.pop("where_found", None)  # a redeploy reruns this script in a live process
 
 import inventory_logic as logic  # noqa: E402
 import help_text as ht  # noqa: E402
+import where_found  # noqa: E402
 
 DATA = ROOT / "ai_inventory.csv"
 APP_TITLE = "AI Use-Case Inventory & Risk Tiering"
@@ -100,6 +102,16 @@ PAGE_CSS = """
         text-transform: uppercase; color: #7C9CC4; border: 1px solid rgba(124,156,196,0.45);
         border-radius: 999px; padding: 0.02rem 0.55rem; margin: 0 0 0.4rem 0;}
 .demo-note-text {font-size: 0.86rem; line-height: 1.5; color: #C9D1D9; margin: 0;}
+/* "Where you'd find it" box on the drill-down (same card family as the synthetic-data note). */
+.where-box {background: rgba(124,156,196,0.07); border: 1px solid rgba(124,156,196,0.30);
+        border-left: 3px solid #7C9CC4; border-radius: 0 6px 6px 0;
+        padding: 0.65rem 1rem 0.75rem; margin: 1.1rem 0 1.05rem 0;}
+.where-label {font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+        color: #7C9CC4; margin: 0 0 0.45rem 0;}
+.where-grid {display: grid; grid-template-columns: 17rem 1fr; gap: 0.35rem 0.9rem; font-size: 0.9rem;}
+.where-grid .k {color: #9CA3AF; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em;
+        padding-top: 0.12rem;}
+.where-grid .v {color: #E1E6EC; line-height: 1.45;}
 .other-ctl {font-size: 0.88rem; color: #C9D1D9; margin: 0.2rem 0 0.6rem 0;}
 .ref-item {font-size: 0.88rem; line-height: 1.5; color: #E1E6EC;}
 </style>
@@ -434,6 +446,8 @@ def render_detail(rec: pd.Series) -> None:
             st.caption("No override rule applied.")
         st.markdown(f"Final tier: {tier_pill(result.tier)}", unsafe_allow_html=True)
 
+    where_found_box(str(rec["use_case_id"]))
+
     # Gaps callout
     if gaps:
         items = "".join(f"<li>{esc(g['name'])} <span class='ctl-ref'>({esc(g['nist'])} \u00b7 {esc(g['cobit'])})</span></li>" for g in gaps)
@@ -471,6 +485,22 @@ def render_detail(rec: pd.Series) -> None:
                     f'<div class="ctl-flag">{flag}</div></div>',
                     unsafe_allow_html=True,
                 )
+
+
+def where_found_box(use_case_id: str) -> None:
+    """'Where you'd find it' card: discovery signals, where the record lives, control evidence."""
+    info = where_found.WHERE_FOUND.get(use_case_id)
+    if not info:
+        return
+    rows = "".join(
+        f'<div class="k">{esc(label)}</div><div class="v">{esc(info.get(key, ""))}</div>'
+        for key, label in where_found.PARTS
+    )
+    st.markdown(
+        f'<div class="where-box"><p class="where-label">Where you\'d find it {info_icon(ht.WHERE_FOUND_HELP)}</p>'
+        f'<div class="where-grid">{rows}</div></div>',
+        unsafe_allow_html=True,
+    )
 
 
 def selected_row_index(event) -> int | None:
@@ -563,6 +593,8 @@ def save_filters() -> None:
 def export_frame(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     out["overdue_flag"] = out["overdue"].map({True: "Yes", False: "No"})
+    for key, _label in where_found.PARTS:
+        out[f"where_{key}"] = out["use_case_id"].map(lambda i: where_found.WHERE_FOUND.get(i, {}).get(key, ""))
     out = out.drop(columns=["overdue", "as_of"], errors="ignore")
     return out
 
