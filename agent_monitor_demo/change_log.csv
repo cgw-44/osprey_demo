@@ -1,0 +1,8 @@
+change_id,agent,change_date,change_type,description,version_from,version_to,changed_by,approved_by,approval_date,retest_status,retest_date
+C-101,Rate-Override Agent,2026-09-29,Model,Cloud AI service model upgraded for finding summaries,m-2026.09,m-2026.10,Priya Nair (Audit Technology Lead),Dana Whitfield (Chief Audit Executive),2026-09-28,Complete,2026-10-02
+C-102,Royalty Audit Agent,2026-09-29,Model,Cloud AI service model upgraded for finding summaries,m-2026.09,m-2026.10,Priya Nair (Audit Technology Lead),Dana Whitfield (Chief Audit Executive),2026-09-28,Complete,2026-10-02
+C-103,Rate-Override Agent,2026-10-08,Prompt,Summary prompt reworded to shorten findings,p2.1,p2.2,Marcus Bell (Developer),,,Complete,2026-10-09
+C-104,Royalty Audit Agent,2026-10-14,Threshold,Royalty variance tolerance raised from 1.0% to 1.5%,v2.2,v2.3,Priya Nair (Audit Technology Lead),Dana Whitfield (Chief Audit Executive),2026-10-13,Complete,2026-10-16
+C-105,Rate-Override Agent,2026-11-17,Threshold,Large-variance cut-off lowered from 35% to 25% of the original rate,v1.4,v1.5,Marcus Bell (Developer),Dana Whitfield (Chief Audit Executive),2026-11-16,Not performed,
+C-106,Royalty Audit Agent,2026-11-30,Prompt,Summary prompt changed to add a franchisee-contact line,p3.0,p3.1,Priya Nair (Audit Technology Lead),Dana Whitfield (Chief Audit Executive),2026-11-29,Scheduled,2026-12-12
+C-107,Rate-Override Agent,2026-12-01,Reference data,Closed property P008 added to the exclusion list,,,Priya Nair (Audit Technology Lead),Dana Whitfield (Chief Audit Executive),2026-11-30,Complete,2026-12-02

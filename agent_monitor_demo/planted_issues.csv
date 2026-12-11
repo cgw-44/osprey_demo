@@ -1,0 +1,20 @@
+issue_id,agent,date,issue,expected_rule,expected_level
+PI-01,Rate-Override Agent,2026-10-03,Scheduled run never happened (no log row),MON-01,Alert
+PI-02,Rate-Override Agent,2026-10-15,Run started 72 minutes late,MON-01,Watch
+PI-03,Rate-Override Agent,2026-11-14,Run started 3 h 42 min late after a scheduler restart,MON-01,Alert
+PI-04,Rate-Override Agent,2026-10-21,11 records dropped and dollars about 8% short vs the source control total,MON-02,Alert
+PI-05,Rate-Override Agent,2026-11-06,"PMS feed outage: one property group delivered, zero exceptions flagged",MON-02 and MON-03,Alert
+PI-06,Rate-Override Agent,2026-11-17,Large-variance cut-off lowered 35% to 25%; flag rate jumps and stays up,MON-03,Watch/Alert
+PI-07,Rate-Override Agent,2026-11-17,Threshold change approved but never re-tested,MON-06,Alert
+PI-08,Rate-Override Agent,2026-10-08,Prompt change with no approval recorded,MON-06,Alert
+PI-09,Rate-Override Agent,2026-10-26,AI finding missing its recommended action (format),MON-04,Watch
+PI-10,Rate-Override Agent,2026-11-19,AI finding quotes a dollar figure that does not match the source,MON-04,Alert
+PI-11,Rate-Override Agent,2026-12-02,AI finding cites a record ID that does not exist,MON-04,Alert
+PI-12,Rate-Override Agent,2026-11-17,Reviewers dismiss most of the extra flags after the threshold change,MON-05,Alert
+PI-13,Royalty Audit Agent,2026-10-19,Run failed (CRS extract timeout),MON-01,Alert
+PI-14,Royalty Audit Agent,2026-11-02,Records tie but royalty dollars 0.6% short (late-posted adjustment),MON-02,Watch
+PI-15,Royalty Audit Agent,2026-11-12,AI finding quotes a dollar figure that does not match the source,MON-04,Alert
+PI-16,Royalty Audit Agent,2026-11-23,AI finding cites a record ID that does not exist,MON-04,Alert
+PI-17,Royalty Audit Agent,2026-12-06,AI finding uses a rule code that is not in the rule set (format),MON-04,Watch
+PI-18,Royalty Audit Agent,2026-10-28,Reviewer dismiss rate creeps up from about 22% toward 50%,MON-05,Watch
+PI-19,Royalty Audit Agent,2026-11-30,Prompt change approved; re-test scheduled but not yet done,MON-06,Watch
