@@ -82,6 +82,16 @@ WHERE_FOUND: dict[str, dict[str, str]] = {
         "record": f"{REGISTER}; owned by Corporate Accounting.",
         "evidence": "Straight-through posting rates and exception queue logs, confidence-threshold settings, duplicate-payment checks, change tickets for coding rules.",
     },
+    "AI-015": {
+        "discovery": "Internal Audit's own analytics and continuous-monitoring tools; interviews with the Internal Audit team about how rate overrides are tested; audit plans and workpapers that mention an automated rate-override review.",
+        "record": f"{REGISTER}; owned by Internal Audit, with IT or the audit-technology team as the builder.",
+        "evidence": "The Audit Agent Health Monitor's run log, rule scorecard and alert history as the ongoing monitoring and periodic re-review evidence; reviewer dispositions on flagged exceptions; change tickets and re-test records for rule, threshold or prompt changes; the privacy impact assessment for the override and approval data, if one has been completed.",
+    },
+    "AI-016": {
+        "discovery": "Internal Audit's own analytics and continuous-monitoring tools; interviews with the Internal Audit and franchise finance teams about how royalty filings are tested; audit plans and workpapers that mention an automated royalty review.",
+        "record": f"{REGISTER}; owned by Internal Audit, with IT or the audit-technology team as the builder.",
+        "evidence": "The Audit Agent Health Monitor's run log, reconciliation results, rule scorecard and alert history as the ongoing monitoring and periodic re-review evidence; reviewer dispositions on flagged exceptions; change tickets and re-test records; the privacy impact assessment for franchisee financial data; vendor or cloud AI service assessment and impact assessment, if completed.",
+    },
 }
 
 PARTS = [

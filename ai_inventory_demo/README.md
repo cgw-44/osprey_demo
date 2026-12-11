@@ -2,7 +2,7 @@
 
 A Streamlit demo of the inventory an internal-audit team would build to understand where AI is used, how risky each use case is, and which expected controls are missing. It is the third app in this repository, next to the rate-override and royalty audit agents.
 
-**All data is synthetic.** There are 14 sample use cases (guest chatbot, demand forecasting, finance-close copilot, knowledge search, franchisee dashboard summaries, email drafting, dynamic pricing, review sentiment, resume screening, fraud detection, contract extraction, call-center summarization, housekeeping scheduling, invoice coding). **No AI model or external service is called**; every result is calculated by plain rules in `inventory_logic.py`.
+**All data is synthetic.** There are 16 sample use cases (guest chatbot, demand forecasting, finance-close copilot, knowledge search, franchisee dashboard summaries, email drafting, dynamic pricing, review sentiment, resume screening, fraud detection, contract extraction, call-center summarization, housekeeping scheduling, invoice coding, and the rate-override and royalty audit agents themselves). **No AI model or external service is called**; every result is calculated by plain rules in `inventory_logic.py`.
 
 ## Run it
 

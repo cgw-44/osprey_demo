@@ -95,8 +95,8 @@ def test_control_gaps_and_owner_control():
 
 def test_inventory_csv_expected_shape():
     df = L.enrich(pd.read_csv(Path(L.__file__).with_name("ai_inventory.csv"), keep_default_na=False), AS_OF)
-    assert len(df) == 14
-    assert df["risk_tier"].value_counts().to_dict() == {"High": 4, "Medium": 4, "Critical": 3, "Low": 3}
+    assert len(df) == 16
+    assert df["risk_tier"].value_counts().to_dict() == {"High": 5, "Medium": 5, "Critical": 3, "Low": 3}
     assert (df["owner"].str.strip() == "").sum() == 2
     assert int(df["overdue"].sum()) == 5
     assert "risk_tier" not in pd.read_csv(Path(L.__file__).with_name("ai_inventory.csv")).columns  # tier is calculated
@@ -113,7 +113,7 @@ def test_ai007_rate_guardrails_and_human_review_gap():
     assert "Human review checkpoint" not in rec["current_controls"]
     assert rec["control_gap_count"] == 7
     assert "Human review checkpoint" in rec["control_gaps"]
-    assert int(df["control_gap_count"].sum()) == 50
+    assert int(df["control_gap_count"].sum()) == 53
 
 
 def test_other_controls_outside_expected_set():
@@ -129,7 +129,7 @@ def test_every_use_case_has_where_found_text():
     import where_found
 
     ids = pd.read_csv(Path(L.__file__).with_name("ai_inventory.csv"), keep_default_na=False)["use_case_id"].tolist()
-    assert len(ids) == 14
+    assert len(ids) == 16
     for uid in ids:
         info = where_found.WHERE_FOUND.get(uid)
         assert info, f"{uid} has no 'Where you'd find it' text"
@@ -139,3 +139,24 @@ def test_every_use_case_has_where_found_text():
     for uid, info in where_found.WHERE_FOUND.items():
         text = " ".join(info.values()).lower()
         assert not any(b in text for b in banned), uid
+
+
+def test_audit_agents_are_in_the_inventory_with_monitoring_controls():
+    df = _inventory().set_index("use_case_id")
+    a15, a16 = df.loc["AI-015"], df.loc["AI-016"]
+    assert (a15["risk_score"], a15["risk_tier"]) == (7, "Medium")
+    assert (a16["risk_score"], a16["risk_tier"]) == (8, "High")
+    for rec in (a15, a16):
+        assert "Internal Audit" in rec["owner"]
+        assert not rec["overdue"]
+        assert "Monitoring and drift threshold" in rec["current_controls"]
+        assert "Periodic re-review" in rec["current_controls"]
+    assert a15["control_gaps"] == "Data privacy impact assessment"
+    assert a16["control_gaps"] == "Vendor / third-party assessment; Impact assessment"
+
+
+def test_audit_agent_where_found_points_to_the_health_monitor():
+    import where_found
+
+    for uid in ("AI-015", "AI-016"):
+        assert "Audit Agent Health Monitor" in where_found.WHERE_FOUND[uid]["evidence"]

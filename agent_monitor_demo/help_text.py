@@ -146,7 +146,7 @@ DATASET_NOTES = {
         "{agents} agents from {start} through {end}, with scheduled and actual times, source and processed record and "
         "dollar totals, exceptions flagged, AI findings and how many failed validation, reviewer outcomes, and the "
         "rule, prompt and model versions in force. Volumes are illustrative of a full franchise estate and are larger "
-        "than the small sample files in the other demos. Problems have been deliberately seeded in the data for the six rules to "
+        "than the small sample files in the other demos. The data includes illustrative synthetic exceptions for the six rules to "
         "find: a missed run, a late run, totals that do not reconcile, a feed outage, a flag-rate jump, fabricated AI "
         "references, and a rising dismiss rate."
     ),
