@@ -51,7 +51,7 @@ TIER_COLORS = {
     "Low": ("#14532D", "#BBF7D0", "#3FA066"),
 }
 
-st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide")
+st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide", initial_sidebar_state="collapsed")
 
 # Shared look (the other two apps carry the same block so each app stands alone).
 PAGE_CSS = """

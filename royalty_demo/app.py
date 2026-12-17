@@ -73,7 +73,7 @@ SCOPE_NOTE = "Synthetic data only \u2014 no client data."
 ACCENT = "#7C9CC4"
 MODES = {"Demo notes (no AI call)": "mock", "Live AI model": "real", "Off": "off"}
 
-st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide")
+st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide", initial_sidebar_state="collapsed")
 
 # Shared look (the rate-override app carries the same block so each app stands alone).
 PAGE_CSS = """

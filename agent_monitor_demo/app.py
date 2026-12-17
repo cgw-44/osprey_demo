@@ -65,7 +65,7 @@ TRIGGER_CSS = {
     "Watch": "background-color: #E8B923; color: #000000; font-weight: 600;",
 }
 
-st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide")
+st.set_page_config(page_title=APP_TITLE, page_icon="\U0001F3E8", layout="wide", initial_sidebar_state="collapsed")
 
 # Shared look (the other apps carry the same block so each app stands alone).
 PAGE_CSS = """

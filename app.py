@@ -63,7 +63,7 @@ SCOPE_NOTE = "Synthetic hospitality data only — no client data."
 ACCENT = "#7C9CC4"
 MODES = {"Demo notes (no AI call)": "mock", "Live AI model": "real", "Off": "off"}
 
-st.set_page_config(page_title=APP_TITLE, page_icon="🏨", layout="wide")
+st.set_page_config(page_title=APP_TITLE, page_icon="🏨", layout="wide", initial_sidebar_state="collapsed")
 
 # Shared look (the royalty app carries the same block so each app stands alone).
 PAGE_CSS = """
