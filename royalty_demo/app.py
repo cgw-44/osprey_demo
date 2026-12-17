@@ -907,7 +907,13 @@ def render_exceptions(lead: pd.DataFrame, config: dict) -> None:
         st.dataframe(table, hide_index=True, width="stretch")
         st.caption(
             f"Scoring: {config['score_threshold']}+ points lands an exception on the lead sheet "
-            f"({config['score_threshold']}\u2013{config['high_tier_threshold'] - 1} Moderate, {config['high_tier_threshold']}+ High)."
+            f"({config['score_threshold']}\u2013{config['high_tier_threshold'] - 1} Medium, {config['high_tier_threshold']}+ High)."
+        )
+        st.caption(
+            "Est. royalty exposure: the effective royalty rate (the contract rate, less any ramp-up discount) "
+            "\u00d7 CRS room revenue \u00d7 (1 \u2212 the contract's excluded-revenue %), minus royalty paid. "
+            "A missing royalty payment counts as zero, and the result is never below zero. "
+            "The same calculation applies to every exception, including missing submissions."
         )
 
 

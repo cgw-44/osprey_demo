@@ -932,7 +932,7 @@ def render_exceptions_tab(lead: pd.DataFrame, rules: dict) -> None:
         st.dataframe(table, hide_index=True, width="stretch")
         st.caption(
             f"Scoring: {rules['score_threshold']}+ points lands an override on the lead sheet "
-            f"({rules['score_threshold']}\u2013{rules['high_tier_threshold'] - 1} Moderate, {rules['high_tier_threshold']}+ High)."
+            f"({rules['score_threshold']}\u2013{rules['high_tier_threshold'] - 1} Medium, {rules['high_tier_threshold']}+ High)."
         )
 
 
